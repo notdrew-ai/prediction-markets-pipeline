@@ -31,6 +31,33 @@ TABLE = "polymarket_markets"
 IDENTIFIER_RE = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
 SAFE_PATH_RE = re.compile(r"[A-Za-z0-9_./=-]+")  # what our landing paths look like
 ALREADY_EXISTS_RE = re.compile(r"already.?exist", re.IGNORECASE)
+HOST_RE = re.compile(r"[a-z0-9-]+(\.[a-z0-9-]+)*\.(databricks\.com|azuredatabricks\.net)")
+HTTP_PATH_RE = re.compile(r"/sql/1\.0/warehouses/[0-9a-f]+")
+TOKEN_RE = re.compile(r"dapi[0-9a-f]{32}(-\d+)?")
+
+
+def config_warnings(host: str, http_path: str, token: str) -> list[str]:
+    """Shape checks on connection settings, worded so no value is ever revealed.
+
+    Warnings, not errors: a 401 alone says nothing about *why*; these say which
+    setting looks off (e.g. a secret pasted with its name in front of it).
+    """
+    warnings = []
+    if not HOST_RE.fullmatch(bare_host(host)):
+        warnings.append(
+            "DATABRICKS_HOST doesn't look like a workspace hostname "
+            "(expected something like dbc-1234abcd-5678.cloud.databricks.com)."
+        )
+    if not HTTP_PATH_RE.fullmatch(http_path):
+        warnings.append("DATABRICKS_HTTP_PATH should look like /sql/1.0/warehouses/<id>.")
+    if not TOKEN_RE.fullmatch(token):
+        warnings.append(
+            "DATABRICKS_TOKEN doesn't look like a personal access token "
+            "('dapi' + 32 hex characters, 36 in total). "
+            f"It has {len(token)} characters, starts with 'dapi': {token.startswith('dapi')}, "
+            f"contains spaces: {any(ch.isspace() for ch in token)}."
+        )
+    return warnings
 
 
 def checked_identifier(name: str) -> str:

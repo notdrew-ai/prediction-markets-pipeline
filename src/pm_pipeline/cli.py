@@ -87,8 +87,11 @@ def open_databricks(settings: Settings) -> Any:
         ]
         raise SystemExit(f"Missing environment variables: {', '.join(missing)}")
 
-    from pm_pipeline.load import connect  # imported here so ingest-only runs skip it
+    # Imported here so ingest-only runs skip the connector.
+    from pm_pipeline.load import config_warnings, connect
 
+    for warning in config_warnings(host, http_path, token):
+        log.warning(warning)
     settings.raw_dir.mkdir(parents=True, exist_ok=True)
     return connect(host, http_path, token, staging_dir=settings.raw_dir)
 

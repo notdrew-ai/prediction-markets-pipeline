@@ -13,6 +13,7 @@ from pm_pipeline.load import (
     check_connection,
     checked_identifier,
     checked_path,
+    config_warnings,
     copy_into_statement,
     load_raw_files,
     upload_files,
@@ -84,6 +85,31 @@ def test_rejects_paths_that_could_break_out_of_a_sql_string():
     assert checked_path("/Volumes/workspace/raw/landing/a=1/b.jsonl.gz")
     with pytest.raises(ValueError):
         checked_path("data/x' INTO '/Volumes/evil")
+
+
+GOOD_HOST = "dbc-1234abcd-5678.cloud.databricks.com"
+GOOD_PATH = "/sql/1.0/warehouses/abc123def456"
+GOOD_TOKEN = "dapi" + "0" * 32  # shape only; not a real token
+
+
+def test_config_warnings_accept_well_formed_settings():
+    assert config_warnings(GOOD_HOST, GOOD_PATH, GOOD_TOKEN) == []
+
+
+def test_config_warnings_explain_a_malformed_token_without_revealing_it():
+    pasted = "DATABRICKS_TOKEN " + GOOD_TOKEN  # name pasted in front of the value
+    [warning] = config_warnings(GOOD_HOST, GOOD_PATH, pasted)
+    assert "53 characters" in warning
+    assert "starts with 'dapi': False" in warning
+    assert "contains spaces: True" in warning
+    assert GOOD_TOKEN not in warning
+
+
+def test_config_warnings_flag_host_and_path_shapes():
+    warnings = config_warnings(
+        "DATABRICKS_HOST dbc-1.cloud.databricks.com", "/sql/1.0/", GOOD_TOKEN
+    )
+    assert len(warnings) == 2
 
 
 def test_copy_into_reads_text_lines_from_the_volume():
