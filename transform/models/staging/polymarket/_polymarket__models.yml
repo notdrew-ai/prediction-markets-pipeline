@@ -1,0 +1,27 @@
+version: 2
+
+models:
+  - name: stg_polymarket__markets
+    description: >
+      One row per Polymarket market per ingest date, typed and cleaned from the
+      raw API payload. Reruns on the same day collapse to the latest run.
+    columns:
+      - name: market_snapshot_id
+        description: Surrogate key, market_id + ingest_date. Proves the grain.
+        data_tests: [unique, not_null]
+      - name: market_id
+        description: Gamma market id.
+        data_tests: [not_null]
+      - name: ingest_date
+        data_tests: [not_null]
+      - name: question
+        description: The market's question text.
+        data_tests: [not_null]
+      - name: outcomes
+        description: Outcome labels, e.g. [Yes, No]. Positions line up with outcome_prices_raw.
+      - name: outcome_prices_raw
+        description: Outcome prices as strings, 0 to 1. Cast and checked downstream.
+      - name: is_closed
+        data_tests: [not_null]
+      # accepted_values for uma_resolution_status is added after we see real values,
+      # rather than guessed from docs.

@@ -1,0 +1,23 @@
+# Connection settings come only from environment variables (.env locally,
+# GitHub Actions secrets in CI). No credentials live in this file.
+prediction_markets:
+  target: dev
+  outputs:
+    dev:
+      type: databricks
+      host: "{{ env_var('DATABRICKS_HOST') }}"
+      http_path: "{{ env_var('DATABRICKS_HTTP_PATH') }}"
+      token: "{{ env_var('DATABRICKS_TOKEN') }}"
+      catalog: "{{ env_var('DATABRICKS_CATALOG', 'workspace') }}"
+      schema: "{{ env_var('DBT_DEV_SCHEMA', 'dev') }}"
+      threads: 4
+      connect_timeout: 120 # serverless warehouse may need a moment to wake up
+    prod:
+      type: databricks
+      host: "{{ env_var('DATABRICKS_HOST') }}"
+      http_path: "{{ env_var('DATABRICKS_HTTP_PATH') }}"
+      token: "{{ env_var('DATABRICKS_TOKEN') }}"
+      catalog: "{{ env_var('DATABRICKS_CATALOG', 'workspace') }}"
+      schema: analytics
+      threads: 4
+      connect_timeout: 120
