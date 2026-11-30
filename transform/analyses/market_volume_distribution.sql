@@ -45,6 +45,6 @@ select
     round(coalesce(sum(latest.volume_usd), 0) / totals.all_volume_usd, 4) as share_of_volume
 from cutoffs
 cross join totals
-left join latest on latest.volume_usd >= cutoffs.min_volume_usd
+left join latest on cutoffs.min_volume_usd <= latest.volume_usd
 group by cutoffs.min_volume_usd, totals.all_markets, totals.all_volume_usd
 order by cutoffs.min_volume_usd

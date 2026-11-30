@@ -38,7 +38,7 @@ make ci       # everything CI runs: lint, tests, dbt parse
 
 | Stage | What happens | Why |
 |---|---|---|
-| Ingest | Paginates the Gamma API (keyset cursors), paced requests, retries 429/5xx with jittered exponential backoff | A daily job has to survive rate limits and blips on its own |
+| Ingest | Open markets with ≥ $1,000 lifetime volume ([ADR 0003](docs/decisions/0003-daily-ingest-scope.md)). Paginates the Gamma API (keyset cursors), paced requests, retries 429/5xx with jittered exponential backoff | A daily job has to survive rate limits and blips on its own |
 | Land | Writes each run to its own gzipped JSONL file with lineage fields (`_run_id`, `_ingested_at`) and the API payload, minus account/wallet identifier fields | Reruns never overwrite history; a bad transform never forces a re-download |
 | Profile | Prints each field's coverage, type and format (dates masked as `9999-99-99…`) after every run | Schema drift shows up in the logs the day it happens |
 | Load | _Next milestone:_ raw files into Databricks | |
