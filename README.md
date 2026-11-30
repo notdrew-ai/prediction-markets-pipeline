@@ -39,7 +39,8 @@ make ci       # everything CI runs: lint, tests, dbt parse
 | Stage | What happens | Why |
 |---|---|---|
 | Ingest | Paginates the Gamma API (keyset cursors), paced requests, retries 429/5xx with jittered exponential backoff | A daily job has to survive rate limits and blips on its own |
-| Land | Writes each run to its own gzipped JSONL file with lineage fields (`_run_id`, `_ingested_at`) and the untouched payload | Reruns never overwrite history; a bad transform never forces a re-download |
+| Land | Writes each run to its own gzipped JSONL file with lineage fields (`_run_id`, `_ingested_at`) and the API payload, minus account/wallet identifier fields | Reruns never overwrite history; a bad transform never forces a re-download |
+| Profile | Prints each field's coverage, type and format (dates masked as `9999-99-99…`) after every run | Schema drift shows up in the logs the day it happens |
 | Load | _Next milestone:_ raw files into Databricks | |
 | Model | dbt staging → intermediate → marts (star schema) | Tested, versioned SQL |
 | Check | dbt tests + source freshness, failed runs open a GitHub issue | Bad data is caught before it reaches a chart |

@@ -42,7 +42,9 @@ def build_parser() -> argparse.ArgumentParser:
         "--closed", action="store_true", help="Closed (resolved) markets instead of open ones"
     )
     markets.add_argument(
-        "--end-date-min", help="Only markets ending on/after this date (YYYY-MM-DD)"
+        "--end-date-min",
+        help="Only markets *scheduled* to end on/after this date (YYYY-MM-DD). "
+        "Markets can close early, so this is not a close-date filter.",
     )
     markets.add_argument("--volume-min", type=float, help="Only markets with volume >= this")
     markets.add_argument("--page-size", type=int, default=100)
