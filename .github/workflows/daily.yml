@@ -58,7 +58,28 @@ jobs:
       - name: Profile landed files (fields, types, formats)
         run: uv run --no-sync pm-pipeline profile data/raw
 
-      # Next milestone: load data/raw into Databricks, then `dbt build --target prod`.
+      # Secrets are handed only to the steps that need them (not the API pull).
+      - name: Load into Databricks (volume upload + COPY INTO)
+        env:
+          DATABRICKS_HOST: ${{ secrets.DATABRICKS_HOST }}
+          DATABRICKS_HTTP_PATH: ${{ secrets.DATABRICKS_HTTP_PATH }}
+          DATABRICKS_TOKEN: ${{ secrets.DATABRICKS_TOKEN }}
+        run: uv run --no-sync pm-pipeline load databricks | tee -a run-log.jsonl
+
+      - name: Install dbt
+        run: uv sync --frozen --no-default-groups --group transform
+
+      - name: dbt build (models + tests), then source freshness
+        env:
+          DATABRICKS_HOST: ${{ secrets.DATABRICKS_HOST }}
+          DATABRICKS_HTTP_PATH: ${{ secrets.DATABRICKS_HTTP_PATH }}
+          DATABRICKS_TOKEN: ${{ secrets.DATABRICKS_TOKEN }}
+          # main builds prod schemas; runs from any other branch build ci_* schemas.
+          DBT_TARGET: ${{ github.ref == 'refs/heads/main' && 'prod' || 'ci' }}
+        run: |
+          dbt_args=(--project-dir transform --profiles-dir transform --target "$DBT_TARGET")
+          uv run --no-sync dbt build "${dbt_args[@]}"
+          uv run --no-sync dbt source freshness "${dbt_args[@]}"
 
       - name: Run summary
         if: always()
