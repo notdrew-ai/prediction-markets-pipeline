@@ -1,0 +1,31 @@
+# Secrets: real values live in .env (local) or GitHub Actions secrets (CI)
+.env
+.env.*
+!.env.example
+
+# Raw API pulls never go in Git. Tiny hand-checked samples go in tests/fixtures/.
+data/
+
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+.pytest_cache/
+.ruff_cache/
+build/
+dist/
+*.egg-info/
+
+# dbt
+transform/target/
+transform/dbt_packages/
+transform/logs/
+logs/
+.user.yml
+
+# OS / editors
+.DS_Store
+Thumbs.db
+.idea/
+.vscode/*
+!.vscode/extensions.json
