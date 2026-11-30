@@ -55,6 +55,9 @@ jobs:
           uv run --no-sync pm-pipeline ingest polymarket-markets --closed --end-date-min "$since" \
             ${MAX_PAGES:+--max-pages "$MAX_PAGES"} | tee -a run-log.jsonl
 
+      - name: Profile landed files (fields, types, formats)
+        run: uv run --no-sync pm-pipeline profile data/raw
+
       # Next milestone: load data/raw into Databricks, then `dbt build --target prod`.
 
       - name: Run summary
