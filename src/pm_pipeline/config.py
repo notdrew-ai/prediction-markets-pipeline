@@ -21,6 +21,11 @@ class Settings:
     http_min_interval_s: float
     user_agent: str
     log_level: str
+    # Databricks: optional, only the load step needs them.
+    databricks_host: str | None
+    databricks_http_path: str | None
+    databricks_token: str | None
+    databricks_catalog: str
 
     @classmethod
     def from_env(cls) -> Settings:
@@ -37,4 +42,8 @@ class Settings:
                 "HTTP_USER_AGENT", "prediction-markets-pipeline/0.1 (personal portfolio project)"
             ),
             log_level=os.getenv("LOG_LEVEL", "INFO"),
+            databricks_host=os.getenv("DATABRICKS_HOST") or None,
+            databricks_http_path=os.getenv("DATABRICKS_HTTP_PATH") or None,
+            databricks_token=os.getenv("DATABRICKS_TOKEN") or None,
+            databricks_catalog=os.getenv("DATABRICKS_CATALOG") or "workspace",
         )
