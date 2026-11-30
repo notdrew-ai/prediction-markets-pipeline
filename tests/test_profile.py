@@ -60,6 +60,19 @@ def test_profile_counts_keys_and_enum_values(tmp_path):
     assert profile.keys["id"].enum_values() is None  # 10 distinct ids: not an enum
 
 
+def test_profile_reports_date_ranges_and_nested_keys(tmp_path):
+    records = [
+        {"endDate": "2026-11-23T00:00:00Z", "events": [{"id": "e1"}, {"id": "e2"}]},
+        {"endDate": "2026-11-30T00:00:00Z", "events": []},
+    ]
+    profile = profile_file(land(tmp_path, records))
+
+    assert profile.keys["endDate"].min_date == "2026-11-23T00:00:00Z"
+    assert profile.keys["endDate"].max_date == "2026-11-30T00:00:00Z"
+    assert profile.keys["events[].id"].present == 2  # counts array elements
+    assert any("events[].id: seen=2" in line for line in profile.lines())
+
+
 def test_small_files_never_print_values(tmp_path, capsys):
     path = land(tmp_path, [{"question": "Will it rain?"}])  # short, but only one row
     assert main(["profile", str(path)]) == 0

@@ -61,12 +61,18 @@ class KeyProfile:
     shapes: Counter[str] = field(default_factory=Counter)
     short_values: Counter[str] = field(default_factory=Counter)
     has_long_or_varied_strings: bool = False
+    min_date: str | None = None
+    max_date: str | None = None
 
     def add(self, value: Any) -> None:
         self.present += 1
         if value is None:
             self.nulls += 1
         self.shapes[value_shape(value)] += 1
+        if isinstance(value, str) and DATE_RE.match(value):
+            # Same-format ISO strings sort chronologically, so min/max give the date range.
+            self.min_date = value if self.min_date is None else min(self.min_date, value)
+            self.max_date = value if self.max_date is None else max(self.max_date, value)
         if isinstance(value, str) and not self.has_long_or_varied_strings:
             if len(value) > ENUM_MAX_LEN:
                 self.has_long_or_varied_strings = True
@@ -94,7 +100,11 @@ class FileProfile:
         for name in sorted(self.keys):
             kp = self.keys[name]
             shapes = ", ".join(f"{s}: {n}" for s, n in kp.shapes.most_common())
-            line = f"  {name}: present={kp.present}/{self.records} nulls={kp.nulls} [{shapes}]"
+            # Nested keys (events[].id) count array elements, not records.
+            seen = f"seen={kp.present}" if "[]." in name else f"present={kp.present}/{self.records}"
+            line = f"  {name}: {seen} nulls={kp.nulls} [{shapes}]"
+            if kp.min_date is not None:
+                line += f" range=[{kp.min_date} .. {kp.max_date}]"
             values = kp.enum_values()
             if values is not None:
                 line += f" values={values}"
@@ -110,6 +120,13 @@ def profile_file(path: Path) -> FileProfile:
             result.records += 1
             for key, value in payload.items():
                 result.keys.setdefault(key, KeyProfile()).add(value)
+                if isinstance(value, list):  # one level into arrays of objects
+                    for item in value:
+                        if isinstance(item, dict):
+                            for sub, sub_value in item.items():
+                                result.keys.setdefault(f"{key}[].{sub}", KeyProfile()).add(
+                                    sub_value
+                                )
     return result
 
 
