@@ -34,6 +34,8 @@ jobs:
     env:
       # Inputs go through env vars, never straight into the shell script (injection-safe).
       MAX_PAGES: ${{ inputs.max_pages }}
+      # Only markets with at least this much lifetime volume (USD). See ADR 0003.
+      VOLUME_MIN: ${{ vars.VOLUME_MIN || '1000' }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -46,7 +48,7 @@ jobs:
 
       - name: Ingest open markets
         run: |
-          uv run --no-sync pm-pipeline ingest polymarket-markets \
+          uv run --no-sync pm-pipeline ingest polymarket-markets --volume-min "$VOLUME_MIN" \
             ${MAX_PAGES:+--max-pages "$MAX_PAGES"} | tee -a run-log.jsonl
 
       # No daily pull of closed markets. The first live run showed that filtering
