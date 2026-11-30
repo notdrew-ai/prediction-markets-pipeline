@@ -82,6 +82,20 @@ def test_unexpected_shape_fails_loudly():
         list(iter_markets(client_for(handler)))
 
 
+def test_identifier_fields_are_dropped_at_every_level():
+    def handler(request: httpx.Request) -> httpx.Response:
+        market = {
+            "id": "1",
+            "submitted_by": "0xabc",
+            "marketMakerAddress": "0xdef",
+            "events": [{"id": "e1", "createdBy": "42", "title": "kept"}],
+        }
+        return httpx.Response(200, json={"markets": [market]})
+
+    [market] = list(iter_markets(client_for(handler)))
+    assert market == {"id": "1", "events": [{"id": "e1", "title": "kept"}]}
+
+
 @pytest.mark.parametrize("size", [0, 101])
 def test_rejects_bad_page_size(size):
     with pytest.raises(ValueError, match="page_size"):

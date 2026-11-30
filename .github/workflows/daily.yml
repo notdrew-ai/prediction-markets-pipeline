@@ -49,11 +49,14 @@ jobs:
           uv run --no-sync pm-pipeline ingest polymarket-markets \
             ${MAX_PAGES:+--max-pages "$MAX_PAGES"} | tee -a run-log.jsonl
 
-      - name: Ingest markets that ended in the last 7 days
-        run: |
-          since="$(date -u -d '7 days ago' +%F)"
-          uv run --no-sync pm-pipeline ingest polymarket-markets --closed --end-date-min "$since" \
-            ${MAX_PAGES:+--max-pages "$MAX_PAGES"} | tee -a run-log.jsonl
+      # No daily pull of closed markets. The first live run showed that filtering
+      # closed markets by endDate (the *scheduled* end) also returns markets that
+      # closed more than a year ago. Open-market snapshots are the only data that
+      # can't be fetched later, so the daily job captures those. Resolutions come
+      # from refetching markets that drop out of the open set (next milestone).
+
+      - name: Profile landed files (fields, types, formats)
+        run: uv run --no-sync pm-pipeline profile data/raw
 
       # Next milestone: load data/raw into Databricks, then `dbt build --target prod`.
 

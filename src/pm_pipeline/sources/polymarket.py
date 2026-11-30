@@ -6,11 +6,13 @@ Docs: https://docs.polymarket.com (Gamma API, `GET /markets/keyset`).
   `next_cursor` only appears when a page is full, so no cursor = last page.
 - `limit` max is 100. `offset` is rejected with HTTP 422.
 
-Each market is yielded exactly as the API returned it: no renaming, no type
-casting. All cleanup happens later in dbt, where it is tested and versioned,
-so a bad transform never forces a re-download.
+Each market is yielded as the API returned it, minus a short list of
+account/wallet identifier fields (see DROP_KEYS): no renaming, no type casting.
+All cleanup happens later in dbt, where it is tested and versioned, so a bad
+transform never forces a re-download.
 
-Status: written against the published docs; not yet run against the live API.
+Note: `endDate` is the *scheduled* end. Markets often close early, so a closed
+market can have an endDate months in the future. Filter on it accordingly.
 """
 
 from __future__ import annotations
@@ -26,6 +28,20 @@ log = logging.getLogger(__name__)
 
 MARKETS_PATH = "/markets/keyset"
 MAX_PAGE_SIZE = 100
+
+# Data minimization: fields that identify accounts or wallets. The analysis never
+# needs them, so they are removed (at any depth) before anything is written.
+# Found by profiling the live API on 2026-11-30.
+DROP_KEYS = frozenset({"submitted_by", "createdBy", "marketMakerAddress", "resolvedBy"})
+
+
+def scrub(value: Any) -> Any:
+    """Return a copy of a JSON value with DROP_KEYS removed at every level."""
+    if isinstance(value, dict):
+        return {k: scrub(v) for k, v in value.items() if k not in DROP_KEYS}
+    if isinstance(value, list):
+        return [scrub(v) for v in value]
+    return value
 
 
 @dataclass
@@ -64,7 +80,7 @@ def iter_markets(
         markets = body.get("markets") or []
         stats.pages += 1
         stats.records += len(markets)
-        yield from markets
+        yield from (scrub(market) for market in markets)
 
         cursor = body.get("next_cursor")
         if not cursor or not markets:

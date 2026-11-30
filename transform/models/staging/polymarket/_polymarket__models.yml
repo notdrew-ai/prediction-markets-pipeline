@@ -17,11 +17,31 @@ models:
       - name: question
         description: The market's question text.
         data_tests: [not_null]
+      - name: event_id
+        description: Parent event (first entry of the market's `events` array).
+        data_tests:
+          - not_null:
+              config:
+                severity: warn # present on every market sampled so far; watch, don't block
+      - name: is_neg_risk
+        description: True when the market is one outcome of a multi-outcome event.
       - name: outcomes
         description: Outcome labels, e.g. [Yes, No]. Positions line up with outcome_prices_raw.
       - name: outcome_prices_raw
-        description: Outcome prices as strings, 0 to 1. Cast and checked downstream.
+        description: >
+          Outcome prices as strings, 0 to 1. On resolved markets they become
+          ["1", "0"] or ["0", "1"], which is how the winner is recorded.
+        data_tests: [not_null]
+      - name: ends_at
+        description: Scheduled end. Not the close time.
+        data_tests: [not_null]
+      - name: closed_at
+        description: When the market actually closed. Only set on closed markets.
+        data_tests:
+          - not_null:
+              config:
+                where: "is_closed" # catches a failed parse of the closedTime format
       - name: is_closed
         data_tests: [not_null]
-      # accepted_values for uma_resolution_status is added after we see real values,
-      # rather than guessed from docs.
+      # accepted_values for uma_resolution_status waits until more than one value
+      # has been seen in real data (so far only "resolved", on closed markets).

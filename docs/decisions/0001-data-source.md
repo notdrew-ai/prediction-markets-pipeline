@@ -17,7 +17,7 @@ The project needs a public REST API with nested JSON, daily change, and a real a
 
 ## Consequences
 
-- Market-level data only. No wallet addresses or trader-level fields are stored, even though some Polymarket endpoints expose them.
+- Market-level data only. No wallet addresses or trader-level fields are stored, even though some Polymarket endpoints expose them. Profiling the live market listings (2026-11-30) found four account or wallet identifier fields (`submitted_by`, `createdBy`, `marketMakerAddress`, `resolvedBy`); the ingester drops them before anything is written.
 - Raw pulls stay out of Git (`.gitignore`, a 500 KB file-size hook). Only aggregates and small, hand-checked samples are published.
 - The project stays non-commercial and separate from any commercial product.
 - Requests are paced at about 4 per second, far below published limits.

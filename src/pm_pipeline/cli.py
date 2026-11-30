@@ -3,6 +3,7 @@
     pm-pipeline ingest polymarket-markets                  # all open markets
     pm-pipeline ingest polymarket-markets --max-pages 2    # quick sample
     pm-pipeline ingest polymarket-markets --closed --end-date-min 2026-11-23
+    pm-pipeline profile data/raw                           # fields, types, formats
 
 Logs go to stderr. One JSON summary line goes to stdout, so the scheduler can
 keep a run log (pages, records, retries, duration). README metrics come from
@@ -17,11 +18,13 @@ import logging
 import sys
 import time
 from datetime import UTC, datetime
+from pathlib import Path
 from typing import Any
 
 from pm_pipeline.config import Settings
 from pm_pipeline.http import HttpClient
 from pm_pipeline.landing import land_jsonl_gz, new_run_id
+from pm_pipeline.profile import find_files, profile_file
 from pm_pipeline.sources.polymarket import PageStats, iter_markets
 
 log = logging.getLogger("pm_pipeline")
@@ -39,11 +42,20 @@ def build_parser() -> argparse.ArgumentParser:
         "--closed", action="store_true", help="Closed (resolved) markets instead of open ones"
     )
     markets.add_argument(
-        "--end-date-min", help="Only markets ending on/after this date (YYYY-MM-DD)"
+        "--end-date-min",
+        help="Only markets *scheduled* to end on/after this date (YYYY-MM-DD). "
+        "Markets can close early, so this is not a close-date filter.",
     )
     markets.add_argument("--volume-min", type=float, help="Only markets with volume >= this")
     markets.add_argument("--page-size", type=int, default=100)
     markets.add_argument("--max-pages", type=int, help="Stop after N pages (sampling/safety)")
+
+    profile = commands.add_parser(
+        "profile", help="Print field coverage, types and formats of landed files"
+    )
+    profile.add_argument(
+        "paths", nargs="+", type=Path, help="Files or folders (searched recursively)"
+    )
     return parser
 
 
@@ -113,6 +125,13 @@ def main(argv: list[str] | None = None) -> int:
         summary = ingest_polymarket_markets(args, settings)
         log.info("Landed %s records in %s", summary["records"], summary["path"])
         print(json.dumps(summary))
+        return 0
+    if args.command == "profile":
+        files = find_files(args.paths)
+        if not files:
+            parser.error("no .jsonl.gz files found")
+        for path in files:
+            print("\n".join(profile_file(path).lines()))
         return 0
     parser.error("unknown command")
     return 2  # pragma: no cover
