@@ -1,0 +1,64 @@
+-- Grain: one row per market per ingest date (the latest run that day wins).
+-- Staging only renames, casts and parses. No business logic lives here.
+-- try_cast returns NULL instead of failing the build; the not_null tests in
+-- _polymarket__models.yml then catch any field the API changed under us.
+
+with
+
+source as (
+
+    select * from {{ source('polymarket', 'markets') }}
+
+),
+
+parsed as (
+
+    select
+        _run_id,
+        _ingested_at,
+        _endpoint,
+        to_date(_ingested_at) as ingest_date,
+        get_json_object(payload, '$.id') as market_id,
+        get_json_object(payload, '$.conditionId') as condition_id,
+        get_json_object(payload, '$.slug') as market_slug,
+        get_json_object(payload, '$.question') as question,
+        get_json_object(payload, '$.category') as category,
+        get_json_object(payload, '$.umaResolutionStatus') as uma_resolution_status,
+        -- outcomes / outcomePrices / clobTokenIds arrive as JSON text inside the JSON
+        from_json(get_json_object(payload, '$.outcomes'), 'array<string>') as outcomes,
+        from_json(get_json_object(payload, '$.outcomePrices'), 'array<string>')
+            as outcome_prices_raw,
+        from_json(get_json_object(payload, '$.clobTokenIds'), 'array<string>') as clob_token_ids,
+        try_cast(get_json_object(payload, '$.volumeNum') as double) as volume_usd,
+        try_cast(get_json_object(payload, '$.volume24hr') as double) as volume_24h_usd,
+        try_cast(get_json_object(payload, '$.liquidityNum') as double) as liquidity_usd,
+        try_cast(get_json_object(payload, '$.lastTradePrice') as decimal(10, 6))
+            as last_trade_price,
+        try_cast(get_json_object(payload, '$.bestBid') as decimal(10, 6)) as best_bid,
+        try_cast(get_json_object(payload, '$.bestAsk') as decimal(10, 6)) as best_ask,
+        try_cast(get_json_object(payload, '$.active') as boolean) as is_active,
+        try_cast(get_json_object(payload, '$.closed') as boolean) as is_closed,
+        try_cast(get_json_object(payload, '$.archived') as boolean) as is_archived,
+        try_cast(get_json_object(payload, '$.startDate') as timestamp) as starts_at,
+        try_cast(get_json_object(payload, '$.endDate') as timestamp) as ends_at,
+        try_cast(get_json_object(payload, '$.closedTime') as timestamp) as closed_at,
+        try_cast(get_json_object(payload, '$.updatedAt') as timestamp) as source_updated_at
+    from source
+
+),
+
+deduplicated as (
+
+    select *
+    from parsed
+    qualify row_number() over (
+        partition by market_id, ingest_date
+        order by _ingested_at desc, _run_id desc
+    ) = 1
+
+)
+
+select
+    *,
+    concat_ws('|', market_id, cast(ingest_date as string)) as market_snapshot_id
+from deduplicated

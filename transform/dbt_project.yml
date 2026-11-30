@@ -1,0 +1,27 @@
+name: prediction_markets
+version: "0.1.0"
+config-version: 2
+profile: prediction_markets
+
+model-paths: ["models"]
+snapshot-paths: ["snapshots"]
+test-paths: ["tests"]
+macro-paths: ["macros"]
+target-path: target
+clean-targets: [target, dbt_packages]
+
+# Layers (dbt names, with the Databricks "medallion" equivalent):
+#   raw (bronze)  -> staging (silver: typed, deduped, 1:1 with source)
+#   intermediate  -> business logic joins
+#   marts (gold)  -> star schema for Power BI and analysis
+models:
+  prediction_markets:
+    staging:
+      +materialized: view
+      +schema: staging
+    intermediate:
+      +materialized: view
+      +schema: intermediate
+    marts:
+      +materialized: table
+      +schema: marts

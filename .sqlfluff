@@ -1,0 +1,24 @@
+[sqlfluff]
+dialect = databricks
+# The jinja templater renders ref()/source() with dummy values, so SQL lint
+# runs in CI without warehouse credentials.
+templater = jinja
+max_line_length = 100
+# ST06 (column order in SELECT) fights readable staging models; skip it.
+exclude_rules = ST06
+
+[sqlfluff:templater:jinja]
+apply_dbt_builtins = True
+
+[sqlfluff:indentation]
+indent_unit = space
+tab_space_size = 4
+
+[sqlfluff:rules:capitalisation.keywords]
+capitalisation_policy = lower
+
+[sqlfluff:rules:capitalisation.functions]
+extended_capitalisation_policy = lower
+
+[sqlfluff:rules:capitalisation.literals]
+capitalisation_policy = lower
