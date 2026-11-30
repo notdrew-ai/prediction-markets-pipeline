@@ -1,6 +1,6 @@
 # ADR 0002: Warehouse
 
-- **Status:** Proposed (2026-11-30), pending owner sign-off
+- **Status:** Accepted (2026-11-30)
 - **Decision:** Databricks Free Edition, using its pre-created serverless SQL warehouse. dbt Core connects with `dbt-databricks`.
 
 ## Requirements
