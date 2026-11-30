@@ -76,7 +76,7 @@ jobs:
       - name: Install dbt
         run: uv sync --frozen --no-default-groups --group transform
 
-      - name: dbt build (models + tests), then source freshness
+      - name: Source freshness, then dbt build (models + tests)
         env:
           DATABRICKS_HOST: ${{ secrets.DATABRICKS_HOST }}
           DATABRICKS_HTTP_PATH: ${{ secrets.DATABRICKS_HTTP_PATH }}
@@ -85,8 +85,9 @@ jobs:
           DBT_TARGET: ${{ github.ref == 'refs/heads/main' && 'prod' || 'ci' }}
         run: |
           dbt_args=(--project-dir transform --profiles-dir transform --target "$DBT_TARGET")
-          uv run --no-sync dbt build "${dbt_args[@]}"
+          # Freshness first: no point building models on stale raw data.
           uv run --no-sync dbt source freshness "${dbt_args[@]}"
+          uv run --no-sync dbt build "${dbt_args[@]}"
 
       - name: Run summary
         if: always()

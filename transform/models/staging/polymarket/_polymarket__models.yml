@@ -31,10 +31,18 @@ models:
         description: >
           Outcome prices as strings, 0 to 1. On resolved markets they become
           ["1", "0"] or ["0", "1"], which is how the winner is recorded.
-        data_tests: [not_null]
+        data_tests:
+          # 176 of 127,026 open markets had no outcomePrices on 2026-11-30.
+          - not_null_proportion:
+              arguments:
+                at_least: 0.99
       - name: ends_at
-        description: Scheduled end. Not the close time.
-        data_tests: [not_null]
+        description: Scheduled end. Not the close time. Missing on a small share of markets.
+        data_tests:
+          # 188 of 127,026 open markets had no endDate on 2026-11-30 (no parse failures).
+          - not_null_proportion:
+              arguments:
+                at_least: 0.99
       - name: closed_at
         description: When the market actually closed. Only set on closed markets.
         data_tests:
@@ -43,5 +51,10 @@ models:
                 where: "is_closed" # catches a failed parse of the closedTime format
       - name: is_closed
         data_tests: [not_null]
-      # accepted_values for uma_resolution_status waits until more than one value
-      # has been seen in real data (so far only "resolved", on closed markets).
+      - name: uma_resolution_status
+        description: Where the market is in the resolution process. Empty until someone proposes an outcome.
+        data_tests:
+          - accepted_values:
+              arguments:
+                # Every value seen across 127,026 open + 200 closed markets on 2026-11-30.
+                values: [proposed, disputed, resolved]

@@ -1,0 +1,53 @@
+name: Explore (run a saved analysis)
+
+# Ad-hoc questions are saved as SQL in transform/analyses/, reviewed like code,
+# and run here against the prod models. Results print to the run summary.
+on:
+  workflow_dispatch:
+    inputs:
+      analysis:
+        description: "File name in transform/analyses/, without .sql"
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  show:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      ANALYSIS: ${{ inputs.analysis }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
+
+      - name: Check the analysis name
+        run: |
+          [[ "$ANALYSIS" =~ ^[a-z0-9_]+$ && -f "transform/analyses/$ANALYSIS.sql" ]] \
+            || { echo "No analysis named '$ANALYSIS' in transform/analyses/"; exit 1; }
+
+      - name: Install dbt
+        run: uv sync --frozen --no-default-groups --group transform
+
+      - name: Run it
+        env:
+          DATABRICKS_HOST: ${{ secrets.DATABRICKS_HOST }}
+          DATABRICKS_HTTP_PATH: ${{ secrets.DATABRICKS_HTTP_PATH }}
+          DATABRICKS_TOKEN: ${{ secrets.DATABRICKS_TOKEN }}
+        run: |
+          {
+            echo "### $ANALYSIS"
+            echo '```'
+            uv run --no-sync dbt --quiet show --select "$ANALYSIS" --limit 100 \
+              --project-dir transform --profiles-dir transform --target prod
+            echo '```'
+          } | tee -a "$GITHUB_STEP_SUMMARY"
