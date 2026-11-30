@@ -1,71 +1,62 @@
-"""Loader tests with a fake Databricks client: no network, no credentials."""
+"""Loader tests with a fake SQL connection: no network, no credentials."""
 
 from __future__ import annotations
 
 from datetime import UTC, datetime
-from types import SimpleNamespace
 
 import pytest
-from databricks.sdk.errors import NotFound
 
 from pm_pipeline.landing import land_jsonl_gz
 from pm_pipeline.load import (
-    SqlRunner,
+    Warehouse,
+    bare_host,
+    check_connection,
     checked_identifier,
+    checked_path,
+    config_warnings,
     copy_into_statement,
     load_raw_files,
-    normalize_host,
     upload_files,
-    warehouse_id_from_http_path,
 )
 
 
-class FakeFiles:
-    def __init__(self):
-        self.stored: dict[str, bytes] = {}
-        self.dirs: list[str] = []
+class FakeCursor:
+    def __init__(self, connection):
+        self.connection = connection
+        self.description = None
+        self._rows = []
 
-    def get_metadata(self, file_path):
-        if file_path not in self.stored:
-            raise NotFound(f"{file_path} not found")
-        return SimpleNamespace(content_length=len(self.stored[file_path]))
+    def __enter__(self):
+        return self
 
-    def create_directory(self, directory_path):
-        self.dirs.append(directory_path)
+    def __exit__(self, *exc_info):
+        return False
 
-    def upload(self, file_path, contents, *, overwrite=None):
-        assert overwrite is False  # never overwrite a landed file
-        self.stored[file_path] = contents.read()
+    def execute(self, statement):
+        self.connection.executed.append(statement)
+        for prefix, outcome in self.connection.responses:
+            if statement.startswith(prefix):
+                if isinstance(outcome, Exception):
+                    raise outcome
+                columns, rows = outcome
+                self.description = [(name, "string") for name in columns]
+                self._rows = rows
+                return
+        self.description, self._rows = None, []
 
-
-def response(state, *, statement_id="s1", columns=(), rows=None, error=None):
-    return SimpleNamespace(
-        statement_id=statement_id,
-        status=SimpleNamespace(state=SimpleNamespace(value=state), error=error),
-        manifest=SimpleNamespace(
-            schema=SimpleNamespace(columns=[SimpleNamespace(name=c) for c in columns])
-        ),
-        result=SimpleNamespace(data_array=rows),
-    )
+    def fetchall(self):
+        return self._rows
 
 
-class FakeStatements:
-    """Returns queued responses; records every SQL statement it was asked to run."""
+class FakeConnection:
+    """Answers statements by prefix; records everything it was asked to run."""
 
-    def __init__(self, *queued):
-        self.queued = list(queued)
+    def __init__(self, responses=()):
+        self.responses = list(responses)
         self.executed: list[str] = []
 
-    def execute_statement(self, *, statement, warehouse_id, wait_timeout):
-        self.executed.append(statement)
-        return self.queued.pop(0) if self.queued else response("SUCCEEDED")
-
-    def get_statement(self, statement_id):
-        return self.queued.pop(0)
-
-
-def fake_client(statements=None):
-    return SimpleNamespace(files=FakeFiles(), statement_execution=statements or FakeStatements())
+    def cursor(self):
+        return FakeCursor(self)
 
 
 def land(raw_dir, run_id):
@@ -79,25 +70,46 @@ def land(raw_dir, run_id):
     ).path
 
 
-def test_warehouse_id_from_http_path():
-    assert warehouse_id_from_http_path("/sql/1.0/warehouses/abc123") == "abc123"
-    assert warehouse_id_from_http_path("/sql/1.0/warehouses/abc123/") == "abc123"
-    with pytest.raises(ValueError, match="HTTP path"):
-        warehouse_id_from_http_path("/sql/protocolv1/o/123/cluster")
-
-
-def test_normalize_host():
-    assert normalize_host("dbc-1.cloud.databricks.com") == "https://dbc-1.cloud.databricks.com"
-    assert (
-        normalize_host("https://dbc-1.cloud.databricks.com/")
-        == "https://dbc-1.cloud.databricks.com"
-    )
+def test_bare_host():
+    assert bare_host("https://dbc-1.cloud.databricks.com/") == "dbc-1.cloud.databricks.com"
+    assert bare_host("dbc-1.cloud.databricks.com") == "dbc-1.cloud.databricks.com"
 
 
 @pytest.mark.parametrize("bad", ["work space", "x;DROP TABLE y", "", "1abc", "a.b"])
 def test_rejects_unsafe_catalog_names(bad):
     with pytest.raises(ValueError):
         checked_identifier(bad)
+
+
+def test_rejects_paths_that_could_break_out_of_a_sql_string():
+    assert checked_path("/Volumes/workspace/raw/landing/a=1/b.jsonl.gz")
+    with pytest.raises(ValueError):
+        checked_path("data/x' INTO '/Volumes/evil")
+
+
+GOOD_HOST = "dbc-1234abcd-5678.cloud.databricks.com"
+GOOD_PATH = "/sql/1.0/warehouses/abc123def456"
+GOOD_TOKEN = "dapi" + "0" * 32  # shape only; not a real token
+
+
+def test_config_warnings_accept_well_formed_settings():
+    assert config_warnings(GOOD_HOST, GOOD_PATH, GOOD_TOKEN) == []
+
+
+def test_config_warnings_explain_a_malformed_token_without_revealing_it():
+    pasted = "DATABRICKS_TOKEN " + GOOD_TOKEN  # name pasted in front of the value
+    [warning] = config_warnings(GOOD_HOST, GOOD_PATH, pasted)
+    assert "53 characters" in warning
+    assert "starts with 'dapi': False" in warning
+    assert "contains spaces: True" in warning
+    assert GOOD_TOKEN not in warning
+
+
+def test_config_warnings_flag_host_and_path_shapes():
+    warnings = config_warnings(
+        "DATABRICKS_HOST dbc-1.cloud.databricks.com", "/sql/1.0/", GOOD_TOKEN
+    )
+    assert len(warnings) == 2
 
 
 def test_copy_into_reads_text_lines_from_the_volume():
@@ -108,58 +120,46 @@ def test_copy_into_reads_text_lines_from_the_volume():
     assert "get_json_object(value, '$.payload') AS payload" in sql
 
 
-def test_upload_skips_files_already_in_the_volume(tmp_path):
-    land(tmp_path, "20261130T120000Z")
-    client = fake_client()
-    files = sorted(tmp_path.rglob("*.jsonl.gz"))
+def test_check_connection_returns_catalog_and_schema():
+    connection = FakeConnection(
+        [("SELECT current_catalog()", (["catalog", "schema"], [["workspace", "default"]]))]
+    )
+    assert check_connection(Warehouse(connection)) == {"catalog": "workspace", "schema": "default"}
 
-    assert upload_files(client, files, tmp_path, "workspace") == (1, 0)
-    assert upload_files(client, files, tmp_path, "workspace") == (0, 1)  # rerun: nothing re-sent
-    [stored] = client.files.stored
-    assert stored == (
-        "/Volumes/workspace/raw/landing/polymarket/markets_open/"
-        "ingest_date=2026-11-30/run_id=20261130T120000Z.jsonl.gz"
+
+def test_upload_puts_each_file_under_the_same_relative_path(tmp_path):
+    path = land(tmp_path, "20261130T120000Z")
+    connection = FakeConnection()
+
+    assert upload_files(Warehouse(connection), [path], tmp_path, "workspace") == (1, 0)
+    [put] = connection.executed
+    assert put == (
+        f"PUT '{path.resolve()}' INTO '/Volumes/workspace/raw/landing/polymarket/"
+        "markets_open/ingest_date=2026-11-30/run_id=20261130T120000Z.jsonl.gz'"
     )
 
 
-def test_runner_polls_until_done_and_returns_rows():
-    statements = FakeStatements(
-        response("PENDING"),
-        response("RUNNING"),
-        response("SUCCEEDED", columns=["n"], rows=[["5"]]),
-    )
-    sleeps = []
-    runner = SqlRunner(fake_client(statements), "wh1", sleep=sleeps.append, poll_s=2.0)
-
-    result = runner.run("SELECT 5 AS n")
-    assert result.columns == ["n"]
-    assert result.rows == [["5"]]
-    assert sleeps == [2.0, 2.0]
+def test_upload_skips_a_file_already_in_the_volume(tmp_path):
+    path = land(tmp_path, "20261130T120000Z")
+    connection = FakeConnection([("PUT", RuntimeError("[FILE_ALREADY_EXISTS] already exists"))])
+    assert upload_files(Warehouse(connection), [path], tmp_path, "workspace") == (0, 1)
 
 
-def test_runner_raises_with_the_warehouse_error_message():
-    statements = FakeStatements(
-        response("FAILED", error=SimpleNamespace(message="TABLE_OR_VIEW_NOT_FOUND"))
-    )
-    runner = SqlRunner(fake_client(statements), "wh1", sleep=lambda _: None)
-    with pytest.raises(RuntimeError, match="TABLE_OR_VIEW_NOT_FOUND"):
-        runner.run("SELECT * FROM nope")
+def test_upload_reraises_other_errors(tmp_path):
+    path = land(tmp_path, "20261130T120000Z")
+    connection = FakeConnection([("PUT", RuntimeError("PERMISSION_DENIED"))])
+    with pytest.raises(RuntimeError, match="PERMISSION_DENIED"):
+        upload_files(Warehouse(connection), [path], tmp_path, "workspace")
 
 
 def test_load_creates_objects_uploads_then_copies(tmp_path):
     land(tmp_path, "20261130T120000Z")
-    copy_result = response(
-        "SUCCEEDED",
-        columns=["num_affected_rows", "num_inserted_rows", "num_skipped_corrupt_files"],
-        rows=[["1", "1", "0"]],
-    )
-    statements = FakeStatements(
-        response("SUCCEEDED"), response("SUCCEEDED"), response("SUCCEEDED"), copy_result
-    )
-    client = fake_client(statements)
+    copy_columns = ["num_affected_rows", "num_inserted_rows", "num_skipped_corrupt_files"]
+    connection = FakeConnection([("COPY INTO", (copy_columns, [["1", "1", "0"]]))])
 
-    result = load_raw_files(client, SqlRunner(client, "wh1"), tmp_path, "workspace")
+    result = load_raw_files(Warehouse(connection), tmp_path, "workspace")
 
     assert (result.files_found, result.files_uploaded, result.rows_inserted) == (1, 1, 1)
-    assert statements.executed[0].startswith("CREATE SCHEMA IF NOT EXISTS workspace.raw")
-    assert statements.executed[-1].startswith("COPY INTO workspace.raw.polymarket_markets")
+    assert connection.executed[0] == "CREATE SCHEMA IF NOT EXISTS workspace.raw"
+    assert connection.executed[3].startswith("PUT ")
+    assert connection.executed[-1].startswith("COPY INTO workspace.raw.polymarket_markets")
