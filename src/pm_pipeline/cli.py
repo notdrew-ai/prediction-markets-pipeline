@@ -4,6 +4,7 @@
     pm-pipeline ingest polymarket-markets --max-pages 2    # quick sample
     pm-pipeline ingest polymarket-markets --closed --end-date-min 2026-11-23
     pm-pipeline profile data/raw                           # fields, types, formats
+    pm-pipeline load databricks                            # volume upload + COPY INTO
 
 Logs go to stderr. One JSON summary line goes to stdout, so the scheduler can
 keep a run log (pages, records, retries, duration). README metrics come from
@@ -56,7 +57,54 @@ def build_parser() -> argparse.ArgumentParser:
     profile.add_argument(
         "paths", nargs="+", type=Path, help="Files or folders (searched recursively)"
     )
+
+    load = commands.add_parser("load", help="Load landed files into the warehouse")
+    targets = load.add_subparsers(dest="target", required=True)
+    targets.add_parser(
+        "databricks", help="Upload to a Unity Catalog volume, then COPY INTO the raw table"
+    )
     return parser
+
+
+def load_databricks(settings: Settings) -> dict[str, Any]:
+    host = settings.databricks_host
+    http_path = settings.databricks_http_path
+    token = settings.databricks_token
+    if not (host and http_path and token):
+        missing = [
+            name
+            for name, value in (
+                ("DATABRICKS_HOST", host),
+                ("DATABRICKS_HTTP_PATH", http_path),
+                ("DATABRICKS_TOKEN", token),
+            )
+            if not value
+        ]
+        raise SystemExit(f"Missing environment variables: {', '.join(missing)}")
+
+    # Imported here so ingest-only runs don't pay for the SDK import.
+    from databricks.sdk import WorkspaceClient
+
+    from pm_pipeline.load import (
+        SqlRunner,
+        load_raw_files,
+        normalize_host,
+        warehouse_id_from_http_path,
+    )
+
+    started = time.monotonic()
+    client = WorkspaceClient(host=normalize_host(host), token=token)
+    runner = SqlRunner(client, warehouse_id_from_http_path(http_path))
+    result = load_raw_files(client, runner, settings.raw_dir, settings.databricks_catalog)
+    return {
+        "target": "databricks",
+        "catalog": settings.databricks_catalog,
+        "files_found": result.files_found,
+        "files_uploaded": result.files_uploaded,
+        "files_skipped": result.files_skipped,
+        "rows_inserted": result.rows_inserted,
+        "duration_s": round(time.monotonic() - started, 2),
+    }
 
 
 def ingest_polymarket_markets(args: argparse.Namespace, settings: Settings) -> dict[str, Any]:
@@ -132,6 +180,11 @@ def main(argv: list[str] | None = None) -> int:
             parser.error("no .jsonl.gz files found")
         for path in files:
             print("\n".join(profile_file(path).lines()))
+        return 0
+    if args.command == "load" and args.target == "databricks":
+        summary = load_databricks(settings)
+        log.info("Loaded %s new rows", summary["rows_inserted"])
+        print(json.dumps(summary))
         return 0
     parser.error("unknown command")
     return 2  # pragma: no cover

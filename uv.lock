@@ -1031,6 +1031,7 @@ name = "prediction-markets-pipeline"
 version = "0.1.0"
 source = { editable = "." }
 dependencies = [
+    { name = "databricks-sdk" },
     { name = "httpx" },
 ]
 
@@ -1047,7 +1048,10 @@ transform = [
 ]
 
 [package.metadata]
-requires-dist = [{ name = "httpx", specifier = ">=0.28" }]
+requires-dist = [
+    { name = "databricks-sdk", specifier = ">=0.150" },
+    { name = "httpx", specifier = ">=0.28" },
+]
 
 [package.metadata.requires-dev]
 dev = [
