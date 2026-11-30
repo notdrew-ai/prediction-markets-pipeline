@@ -6,7 +6,12 @@ import httpx
 import pytest
 
 from pm_pipeline.http import HttpClient
-from pm_pipeline.sources.polymarket import PageStats, iter_markets
+from pm_pipeline.sources.polymarket import (
+    PageStats,
+    is_settled,
+    iter_markets,
+    iter_markets_by_id,
+)
 
 
 def client_for(handler) -> HttpClient:
@@ -100,3 +105,64 @@ def test_identifier_fields_are_dropped_at_every_level():
 def test_rejects_bad_page_size(size):
     with pytest.raises(ValueError, match="page_size"):
         list(iter_markets(client_for(lambda r: httpx.Response(200, json={})), page_size=size))
+
+
+def by_id_handler(requests: list[httpx.Request], drop: frozenset[str] = frozenset()):
+    """Answers like Gamma: returns the requested ids (minus `drop`) as markets."""
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        requests.append(request)
+        ids = request.url.params.get_list("id")
+        return httpx.Response(200, json={"markets": [{"id": i} for i in ids if i not in drop]})
+
+    return handler
+
+
+def test_by_id_asks_for_open_and_closed_markets_100_ids_at_a_time():
+    requests: list[httpx.Request] = []
+    ids = list(range(1, 251))
+
+    markets = list(iter_markets_by_id(client_for(by_id_handler(requests)), ids))
+
+    assert [int(m["id"]) for m in markets] == ids
+    assert [len(r.url.params.get_list("id")) for r in requests] == [100, 100, 50]
+    # Without closed=any the API would default to open markets only.
+    assert {r.url.params["closed"] for r in requests} == {"any"}
+
+
+def test_by_id_reports_ids_the_api_did_not_return():
+    requests: list[httpx.Request] = []
+    missing: list[int] = []
+    handler = by_id_handler(requests, drop=frozenset({"2"}))
+
+    markets = list(iter_markets_by_id(client_for(handler), [1, 2, 3], missing=missing))
+
+    assert [m["id"] for m in markets] == ["1", "3"]
+    assert missing == [2]
+
+
+def test_by_id_fails_loudly_if_the_filter_is_ignored():
+    def handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(200, json={"markets": [{"id": "999"}]})
+
+    with pytest.raises(RuntimeError, match="not requested"):
+        list(iter_markets_by_id(client_for(handler), [1, 2]))
+
+
+@pytest.mark.parametrize(
+    ("market", "expected"),
+    [
+        ({"closed": True, "umaResolutionStatus": "resolved"}, True),
+        ({"closed": True, "outcomePrices": '["1", "0"]'}, True),
+        ({"closed": True, "outcomePrices": '["0", "1"]', "umaResolutionStatus": None}, True),
+        ({"closed": True, "outcomePrices": '["0.97", "0.03"]'}, False),  # closed, not settled
+        ({"closed": True, "outcomePrices": '["0.5", "0.5"]'}, False),
+        ({"closed": True, "umaResolutionStatus": "proposed"}, False),
+        ({"closed": True, "outcomePrices": "[]"}, False),
+        ({"closed": True, "outcomePrices": "not json"}, False),
+        ({"closed": False, "outcomePrices": '["1", "0"]'}, False),  # still trading
+        ({"closed": "true", "umaResolutionStatus": "resolved"}, False),  # wrong type
+    ],
+)
+def test_is_settled(market, expected):
+    assert is_settled(market) is expected

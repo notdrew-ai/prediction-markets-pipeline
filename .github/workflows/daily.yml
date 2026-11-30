@@ -47,18 +47,20 @@ jobs:
         run: uv sync --frozen --no-default-groups
 
       - name: Ingest open markets
+        id: ingest
         run: |
           uv run --no-sync pm-pipeline ingest polymarket-markets --volume-min "$VOLUME_MIN" \
             ${MAX_PAGES:+--max-pages "$MAX_PAGES"} | tee -a run-log.jsonl
+          # The refetch step below compares against this exact run.
+          echo "open_run_id=$(tail -n 1 run-log.jsonl | jq -r .run_id)" >> "$GITHUB_OUTPUT"
 
-      # No daily pull of closed markets. The first live run showed that filtering
-      # closed markets by endDate (the *scheduled* end) also returns markets that
-      # closed more than a year ago. Open-market snapshots are the only data that
-      # can't be fetched later, so the daily job captures those. Resolutions come
-      # from refetching markets that drop out of the open set (next milestone).
+      # No pull of closed markets by date: the API can only filter on endDate (the
+      # *scheduled* end), which also returns markets that closed a year ago.
+      # Instead, markets that drop out of the open set are refetched by id after
+      # the load (below). That captures how each one resolved. See ADR 0004.
 
-      - name: Profile landed files (fields, types, formats)
-        run: uv run --no-sync pm-pipeline profile data/raw
+      - name: Profile the open-market snapshot (fields, types, formats)
+        run: uv run --no-sync pm-pipeline profile data/raw/polymarket/markets_open
 
       # Secrets are handed only to the steps that need them (not the API pull).
       - name: Check the Databricks connection
@@ -74,6 +76,36 @@ jobs:
           DATABRICKS_HTTP_PATH: ${{ secrets.DATABRICKS_HTTP_PATH }}
           DATABRICKS_TOKEN: ${{ secrets.DATABRICKS_TOKEN }}
         run: uv run --no-sync pm-pipeline load databricks | tee -a run-log.jsonl
+
+      # Needs the open snapshot loaded first: the warehouse says which markets were
+      # open before but aren't now. Skipped for samples (max_pages), where every
+      # market outside the sample would look closed.
+      - name: Refetch markets that left the open set (resolution capture)
+        if: env.MAX_PAGES == ''
+        env:
+          DATABRICKS_HOST: ${{ secrets.DATABRICKS_HOST }}
+          DATABRICKS_HTTP_PATH: ${{ secrets.DATABRICKS_HTTP_PATH }}
+          DATABRICKS_TOKEN: ${{ secrets.DATABRICKS_TOKEN }}
+          OPEN_RUN_ID: ${{ steps.ingest.outputs.open_run_id }}
+        run: |
+          uv run --no-sync pm-pipeline ingest polymarket-refetch --open-run-id "$OPEN_RUN_ID" \
+            | tee -a run-log.jsonl
+
+      - name: Profile and load the refetched markets
+        if: env.MAX_PAGES == ''
+        env:
+          DATABRICKS_HOST: ${{ secrets.DATABRICKS_HOST }}
+          DATABRICKS_HTTP_PATH: ${{ secrets.DATABRICKS_HTTP_PATH }}
+          DATABRICKS_TOKEN: ${{ secrets.DATABRICKS_TOKEN }}
+        run: |
+          refetched=data/raw/polymarket/markets_by_id
+          if [ -d "$refetched" ]; then
+            uv run --no-sync pm-pipeline profile "$refetched"
+            # Files already in the volume are skipped; only the new file loads.
+            uv run --no-sync pm-pipeline load databricks | tee -a run-log.jsonl
+          else
+            echo "Nothing to refetch this run."
+          fi
 
       - name: Install dbt
         run: uv sync --frozen --no-default-groups --group transform

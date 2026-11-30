@@ -128,9 +128,14 @@ class Warehouse:
     def __init__(self, connection: Any) -> None:
         self._connection = connection
 
-    def query(self, statement: str) -> QueryResult:
+    def query(self, statement: str, parameters: dict[str, Any] | None = None) -> QueryResult:
+        """Run one statement. Values go in `parameters` (named `:markers`), never
+        pasted into the SQL text."""
         with self._connection.cursor() as cursor:
-            cursor.execute(statement)
+            if parameters:
+                cursor.execute(statement, parameters)
+            else:
+                cursor.execute(statement)
             if not cursor.description:
                 return QueryResult(columns=[], rows=[])
             columns = [column[0] for column in cursor.description]

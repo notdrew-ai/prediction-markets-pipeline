@@ -3,8 +3,9 @@ version: 2
 sources:
   - name: polymarket
     description: >
-      Raw Polymarket Gamma API market listings, landed untouched by the Python
-      ingester. One row per market per ingestion run.
+      Raw Polymarket Gamma API markets, landed untouched by the Python ingester.
+      One row per market per ingestion run: the daily open-market snapshot, plus
+      the markets refetched by id after they left the open set.
     database: "{{ env_var('DATABRICKS_CATALOG', 'workspace') }}"
     schema: raw
     config:
@@ -24,12 +25,15 @@ sources:
             description: When the run started (UTC).
             data_tests: [not_null]
           - name: _endpoint
-            description: markets_open or markets_closed.
+            description: >
+              How the row was fetched: markets_open (daily snapshot of open
+              markets), markets_by_id (refetched after leaving the open set, to
+              capture the resolution) or markets_closed (closed-market listing).
             data_tests:
               - not_null
               - accepted_values:
                   arguments:
-                    values: [markets_open, markets_closed]
+                    values: [markets_open, markets_by_id, markets_closed]
           - name: payload
             description: Untouched JSON for one market.
             data_tests: [not_null]
