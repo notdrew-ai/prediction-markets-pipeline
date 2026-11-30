@@ -1,9 +1,13 @@
-"""Load landed raw files into Databricks: upload to a Unity Catalog volume, then COPY INTO.
+"""Load landed raw files into Databricks over the SQL warehouse connection.
+
+Everything goes through one SQL warehouse connection, the same kind dbt and
+Power BI use, so the access token only ever needs SQL access. (The first
+version used the REST APIs and the warehouse-scoped token was rejected.)
 
 Every step is idempotent, so any part of the job can be rerun safely:
 1. Create the schema, volume and raw table if they don't exist yet.
-2. Upload each local .jsonl.gz file to the volume under the same relative path.
-   Files are named by run_id, so a file that is already there is skipped.
+2. PUT each local .jsonl.gz file into the volume under the same relative path.
+   Files are named by run_id; a file that is already there is skipped.
 3. COPY INTO the raw table. COPY INTO remembers which files it has loaded,
    so running it twice never duplicates rows.
 
@@ -15,21 +19,18 @@ from __future__ import annotations
 
 import logging
 import re
-import time
-from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
-
-from databricks.sdk.errors import NotFound
 
 log = logging.getLogger(__name__)
 
 SCHEMA = "raw"
 VOLUME = "landing"
 TABLE = "polymarket_markets"
-TERMINAL_STATES = frozenset({"SUCCEEDED", "FAILED", "CANCELED", "CLOSED"})
 IDENTIFIER_RE = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
+SAFE_PATH_RE = re.compile(r"[A-Za-z0-9_./=-]+")  # what our landing paths look like
+ALREADY_EXISTS_RE = re.compile(r"already.?exist", re.IGNORECASE)
 
 
 def checked_identifier(name: str) -> str:
@@ -39,17 +40,16 @@ def checked_identifier(name: str) -> str:
     return name
 
 
-def warehouse_id_from_http_path(http_path: str) -> str:
-    """'/sql/1.0/warehouses/abc123' -> 'abc123'."""
-    parts = [p for p in http_path.strip().split("/") if p]
-    if len(parts) < 2 or parts[-2] != "warehouses":
-        raise ValueError(f"Not a SQL warehouse HTTP path: {http_path!r}")
-    return parts[-1]
+def checked_path(path: str) -> str:
+    """File paths go into SQL string literals, so no quotes or odd characters."""
+    if not SAFE_PATH_RE.fullmatch(path):
+        raise ValueError(f"Unexpected characters in path: {path!r}")
+    return path
 
 
-def normalize_host(host: str) -> str:
-    host = host.strip().rstrip("/")
-    return host if host.startswith("https://") else f"https://{host}"
+def bare_host(host: str) -> str:
+    """The SQL connector wants 'dbc-123.cloud.databricks.com', without https://."""
+    return host.strip().removeprefix("https://").rstrip("/")
 
 
 def volume_root(catalog: str) -> str:
@@ -95,72 +95,57 @@ class QueryResult:
     rows: list[list[Any]]
 
 
-class SqlRunner:
-    """Runs SQL on a SQL warehouse through the Statement Execution API and waits for it."""
+class Warehouse:
+    """Runs SQL on one open connection (a DB-API connection from databricks-sql-connector)."""
 
-    def __init__(
-        self,
-        client: Any,
-        warehouse_id: str,
-        *,
-        poll_s: float = 2.0,
-        timeout_s: float = 900.0,
-        sleep: Callable[[float], None] = time.sleep,
-        clock: Callable[[], float] = time.monotonic,
-    ) -> None:
-        self._client = client
-        self._warehouse_id = warehouse_id
-        self._poll_s = poll_s
-        self._timeout_s = timeout_s
-        self._sleep = sleep
-        self._clock = clock
+    def __init__(self, connection: Any) -> None:
+        self._connection = connection
 
-    def run(self, statement: str) -> QueryResult:
-        api = self._client.statement_execution
-        response = api.execute_statement(
-            statement=statement, warehouse_id=self._warehouse_id, wait_timeout="30s"
-        )
-        deadline = self._clock() + self._timeout_s
-        while _state(response) not in TERMINAL_STATES:
-            if self._clock() > deadline:
-                raise TimeoutError(f"Statement still {_state(response)} after {self._timeout_s}s")
-            self._sleep(self._poll_s)
-            response = api.get_statement(response.statement_id)
-
-        if _state(response) != "SUCCEEDED":
-            error = getattr(response.status, "error", None)
-            message = getattr(error, "message", None) or "no error message"
-            raise RuntimeError(f"Statement {_state(response)}: {message}")
-
-        manifest = getattr(response, "manifest", None)
-        schema = getattr(manifest, "schema", None)
-        columns = [c.name for c in (getattr(schema, "columns", None) or [])]
-        result = getattr(response, "result", None)
-        rows = getattr(result, "data_array", None) or []
-        return QueryResult(columns=columns, rows=rows)
+    def query(self, statement: str) -> QueryResult:
+        with self._connection.cursor() as cursor:
+            cursor.execute(statement)
+            if not cursor.description:
+                return QueryResult(columns=[], rows=[])
+            columns = [column[0] for column in cursor.description]
+            return QueryResult(columns=columns, rows=[list(row) for row in cursor.fetchall()])
 
 
-def _state(response: Any) -> str:
-    state = response.status.state
-    return str(getattr(state, "value", state))
+def connect(host: str, http_path: str, token: str, staging_dir: Path) -> Any:
+    """Open a SQL warehouse connection that may PUT files from staging_dir only."""
+    from databricks import sql  # imported here so ingest-only runs skip it
+
+    return sql.connect(
+        server_hostname=bare_host(host),
+        http_path=http_path,
+        access_token=token,
+        staging_allowed_local_path=str(staging_dir.resolve()),
+    )
 
 
-def upload_files(client: Any, files: list[Path], raw_dir: Path, catalog: str) -> tuple[int, int]:
-    """Upload files to the volume, skipping any already there. Returns (uploaded, skipped)."""
+def check_connection(warehouse: Warehouse) -> dict[str, Any]:
+    """Prove the connection works and show where tables land by default."""
+    result = warehouse.query("SELECT current_catalog() AS catalog, current_schema() AS schema")
+    return dict(zip(result.columns, result.rows[0], strict=True))
+
+
+def upload_files(
+    warehouse: Warehouse, files: list[Path], raw_dir: Path, catalog: str
+) -> tuple[int, int]:
+    """PUT files into the volume, skipping any already there. Returns (uploaded, skipped)."""
     uploaded = skipped = 0
     for path in files:
-        target = f"{volume_root(catalog)}/{path.relative_to(raw_dir).as_posix()}"
+        local = checked_path(str(path.resolve()))
+        target = checked_path(f"{volume_root(catalog)}/{path.relative_to(raw_dir).as_posix()}")
         try:
-            client.files.get_metadata(target)
-        except NotFound:
-            client.files.create_directory(target.rsplit("/", 1)[0])
-            with path.open("rb") as fh:
-                client.files.upload(target, fh, overwrite=False)
-            uploaded += 1
-            log.info("Uploaded %s", target)
-        else:
+            warehouse.query(f"PUT '{local}' INTO '{target}'")
+        except Exception as exc:  # the connector raises its own error types
+            if not ALREADY_EXISTS_RE.search(str(exc)):
+                raise
             skipped += 1
             log.info("Already in volume, skipped: %s", target)
+        else:
+            uploaded += 1
+            log.info("Uploaded %s", target)
     return uploaded, skipped
 
 
@@ -172,12 +157,12 @@ class LoadResult:
     rows_inserted: int | None
 
 
-def load_raw_files(client: Any, runner: SqlRunner, raw_dir: Path, catalog: str) -> LoadResult:
+def load_raw_files(warehouse: Warehouse, raw_dir: Path, catalog: str) -> LoadResult:
     for statement in setup_statements(catalog):
-        runner.run(statement)
+        warehouse.query(statement)
     files = sorted(raw_dir.rglob("*.jsonl.gz"))
-    uploaded, skipped = upload_files(client, files, raw_dir, catalog)
-    copy = runner.run(copy_into_statement(catalog))
+    uploaded, skipped = upload_files(warehouse, files, raw_dir, catalog)
+    copy = warehouse.query(copy_into_statement(catalog))
     rows_inserted = None
     if copy.rows and "num_inserted_rows" in copy.columns:
         rows_inserted = int(copy.rows[0][copy.columns.index("num_inserted_rows")])

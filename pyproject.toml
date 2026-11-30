@@ -7,7 +7,7 @@ license = "MIT"
 authors = [{ name = "Andrew Asmar" }]
 requires-python = ">=3.12,<3.14"
 dependencies = [
-    "databricks-sdk>=0.150",
+    "databricks-sql-connector>=4",
     "httpx>=0.28",
 ]
 

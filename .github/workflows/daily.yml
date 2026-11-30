@@ -59,7 +59,14 @@ jobs:
         run: uv run --no-sync pm-pipeline profile data/raw
 
       # Secrets are handed only to the steps that need them (not the API pull).
-      - name: Load into Databricks (volume upload + COPY INTO)
+      - name: Check the Databricks connection
+        env:
+          DATABRICKS_HOST: ${{ secrets.DATABRICKS_HOST }}
+          DATABRICKS_HTTP_PATH: ${{ secrets.DATABRICKS_HTTP_PATH }}
+          DATABRICKS_TOKEN: ${{ secrets.DATABRICKS_TOKEN }}
+        run: uv run --no-sync pm-pipeline check databricks
+
+      - name: Load into Databricks (PUT into volume + COPY INTO)
         env:
           DATABRICKS_HOST: ${{ secrets.DATABRICKS_HOST }}
           DATABRICKS_HTTP_PATH: ${{ secrets.DATABRICKS_HTTP_PATH }}
