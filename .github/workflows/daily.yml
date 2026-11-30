@@ -1,0 +1,85 @@
+name: Daily ingest
+
+on:
+  schedule:
+    # 11:17 UTC daily. Off the top of the hour, when GitHub's scheduler is busiest.
+    - cron: "17 11 * * *"
+  workflow_dispatch:
+    inputs:
+      max_pages:
+        description: "Optional page cap for a quick test run (blank = everything)"
+        required: false
+
+permissions:
+  contents: read
+  issues: write # lets a failed scheduled run open an issue (that's the alert)
+
+concurrency:
+  group: daily-ingest
+  cancel-in-progress: false
+
+defaults:
+  run:
+    # Naming bash explicitly turns on `-eo pipefail`. Without it, `cmd | tee log`
+    # reports tee's exit code and a failed ingest would look green.
+    shell: bash
+
+jobs:
+  ingest:
+    # Scheduled runs stay off until the repo variable PIPELINE_ENABLED is "true".
+    # Manual runs (workflow_dispatch) always work.
+    if: github.event_name == 'workflow_dispatch' || vars.PIPELINE_ENABLED == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      # Inputs go through env vars, never straight into the shell script (injection-safe).
+      MAX_PAGES: ${{ inputs.max_pages }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
+
+      - name: Install ingestion dependencies only
+        run: uv sync --frozen --no-default-groups
+
+      - name: Ingest open markets
+        run: |
+          uv run --no-sync pm-pipeline ingest polymarket-markets \
+            ${MAX_PAGES:+--max-pages "$MAX_PAGES"} | tee -a run-log.jsonl
+
+      - name: Ingest markets that ended in the last 7 days
+        run: |
+          since="$(date -u -d '7 days ago' +%F)"
+          uv run --no-sync pm-pipeline ingest polymarket-markets --closed --end-date-min "$since" \
+            ${MAX_PAGES:+--max-pages "$MAX_PAGES"} | tee -a run-log.jsonl
+
+      # Next milestone: load data/raw into Databricks, then `dbt build --target prod`.
+
+      - name: Run summary
+        if: always()
+        run: |
+          echo '### Ingest runs' >> "$GITHUB_STEP_SUMMARY"
+          echo '```json' >> "$GITHUB_STEP_SUMMARY"
+          cat run-log.jsonl >> "$GITHUB_STEP_SUMMARY" 2>/dev/null || echo "(no runs logged)" >> "$GITHUB_STEP_SUMMARY"
+          echo '```' >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Keep raw files for 3 days (private repo only)
+        # Once the repo is public, raw data is never attached to runs (data terms).
+        if: github.event.repository.private
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: raw-${{ github.run_id }}
+          path: data/raw/
+          retention-days: 3
+
+      - name: Open an issue if the scheduled run failed
+        if: failure() && github.event_name == 'schedule'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          gh issue create --repo "$GITHUB_REPOSITORY" \
+            --title "Daily ingest failed ($(date -u +%F))" \
+            --body "Failed run: $RUN_URL"
