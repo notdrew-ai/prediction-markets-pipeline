@@ -3,6 +3,7 @@
     pm-pipeline ingest polymarket-markets                  # all open markets
     pm-pipeline ingest polymarket-markets --max-pages 2    # quick sample
     pm-pipeline ingest polymarket-markets --closed --end-date-min 2026-11-23
+    pm-pipeline ingest polymarket-refetch --open-run-id 20261201T111800Z
     pm-pipeline profile data/raw                           # fields, types, formats
     pm-pipeline check databricks                           # connection test
     pm-pipeline load databricks                            # PUT into volume + COPY INTO
@@ -19,6 +20,7 @@ import json
 import logging
 import sys
 import time
+from collections.abc import Iterator
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
@@ -27,7 +29,12 @@ from pm_pipeline.config import Settings
 from pm_pipeline.http import HttpClient
 from pm_pipeline.landing import land_jsonl_gz, new_run_id
 from pm_pipeline.profile import find_files, profile_file
-from pm_pipeline.sources.polymarket import PageStats, iter_markets
+from pm_pipeline.sources.polymarket import (
+    PageStats,
+    is_settled,
+    iter_markets,
+    iter_markets_by_id,
+)
 
 log = logging.getLogger("pm_pipeline")
 
@@ -51,6 +58,22 @@ def build_parser() -> argparse.ArgumentParser:
     markets.add_argument("--volume-min", type=float, help="Only markets with volume >= this")
     markets.add_argument("--page-size", type=int, default=100)
     markets.add_argument("--max-pages", type=int, help="Stop after N pages (sampling/safety)")
+
+    refetch = datasets.add_parser(
+        "polymarket-refetch",
+        help="Fetch by id the markets that left the open set, to capture how they resolved",
+    )
+    refetch.add_argument(
+        "--open-run-id",
+        required=True,
+        help="run_id of today's full open-market snapshot, already loaded into the warehouse",
+    )
+    refetch.add_argument(
+        "--max-age-days",
+        type=int,
+        default=30,
+        help="Stop refetching a market this many days after it was last seen open",
+    )
 
     profile = commands.add_parser(
         "profile", help="Print field coverage, types and formats of landed files"
@@ -142,13 +165,7 @@ def ingest_polymarket_markets(args: argparse.Namespace, settings: Settings) -> d
     endpoint = "markets_closed" if args.closed else "markets_open"
     stats = PageStats()
 
-    with HttpClient(
-        settings.polymarket_gamma_url,
-        timeout_s=settings.http_timeout_s,
-        max_attempts=settings.http_max_attempts,
-        min_interval_s=settings.http_min_interval_s,
-        user_agent=settings.user_agent,
-    ) as client:
+    with http_client(settings) as client:
         result = land_jsonl_gz(
             iter_markets(
                 client,
@@ -178,6 +195,89 @@ def ingest_polymarket_markets(args: argparse.Namespace, settings: Settings) -> d
         }
 
 
+def http_client(settings: Settings) -> HttpClient:
+    return HttpClient(
+        settings.polymarket_gamma_url,
+        timeout_s=settings.http_timeout_s,
+        max_attempts=settings.http_max_attempts,
+        min_interval_s=settings.http_min_interval_s,
+        user_agent=settings.user_agent,
+    )
+
+
+def ingest_polymarket_refetch(args: argparse.Namespace, settings: Settings) -> dict[str, Any]:
+    from pm_pipeline.load import Warehouse
+    from pm_pipeline.refetch import BY_ID_ENDPOINT, find_pending_markets
+
+    started = time.monotonic()
+    with open_databricks(settings) as connection:
+        pending = find_pending_markets(
+            Warehouse(connection),
+            settings.databricks_catalog,
+            open_run_id=args.open_run_id,
+            max_age_days=args.max_age_days,
+        )
+    ingested_at = datetime.now(UTC)
+    run_id = new_run_id(ingested_at)
+    summary: dict[str, Any] = {
+        "source": "polymarket",
+        "endpoint": BY_ID_ENDPOINT,
+        "run_id": run_id,
+        "open_run_id": pending.open_run.run_id,
+        "volume_min": pending.open_run.volume_min,
+        "pending": len(pending.ids),
+    }
+    if not pending.ids:
+        log.info("No markets left the open set since the last capture")
+        return {
+            **summary,
+            "records": 0,
+            "http_requests": 0,
+            "duration_s": round(time.monotonic() - started, 2),
+            "path": None,
+        }
+
+    stats = PageStats()
+    missing: list[int] = []
+    counts = {"closed": 0, "settled": 0}
+
+    def tally(markets: Iterator[dict[str, Any]]) -> Iterator[dict[str, Any]]:
+        for market in markets:
+            counts["closed"] += market.get("closed") is True
+            counts["settled"] += is_settled(market)
+            yield market
+
+    with http_client(settings) as client:
+        result = land_jsonl_gz(
+            tally(iter_markets_by_id(client, pending.ids, stats=stats, missing=missing)),
+            raw_dir=settings.raw_dir,
+            source="polymarket",
+            endpoint=BY_ID_ENDPOINT,
+            run_id=run_id,
+            ingested_at=ingested_at,
+            request_params={
+                "closed": "any",
+                "open_run_id": pending.open_run.run_id,
+                "volume_min": pending.open_run.volume_min,
+                "max_age_days": args.max_age_days,
+                "ids_requested": len(pending.ids),
+            },
+        )
+        if missing:
+            log.warning("%d ids not returned by the API, first few: %s", len(missing), missing[:10])
+        return {
+            **summary,
+            "records": result.records,
+            "closed": counts["closed"],
+            "settled": counts["settled"],
+            "missing": len(missing),
+            "http_requests": client.request_count,
+            "http_retries": client.retry_count,
+            "duration_s": round(time.monotonic() - started, 2),
+            "path": str(result.path),
+        }
+
+
 def main(argv: list[str] | None = None) -> int:
     settings = Settings.from_env()
     logging.basicConfig(
@@ -194,6 +294,11 @@ def main(argv: list[str] | None = None) -> int:
             parser.error("--closed needs --end-date-min or --max-pages")
         summary = ingest_polymarket_markets(args, settings)
         log.info("Landed %s records in %s", summary["records"], summary["path"])
+        print(json.dumps(summary))
+        return 0
+    if args.command == "ingest" and args.dataset == "polymarket-refetch":
+        summary = ingest_polymarket_refetch(args, settings)
+        log.info("Refetched %s of %s pending markets", summary["records"], summary["pending"])
         print(json.dumps(summary))
         return 0
     if args.command == "profile":

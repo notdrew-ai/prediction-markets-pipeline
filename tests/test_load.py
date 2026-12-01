@@ -18,45 +18,7 @@ from pm_pipeline.load import (
     load_raw_files,
     upload_files,
 )
-
-
-class FakeCursor:
-    def __init__(self, connection):
-        self.connection = connection
-        self.description = None
-        self._rows = []
-
-    def __enter__(self):
-        return self
-
-    def __exit__(self, *exc_info):
-        return False
-
-    def execute(self, statement):
-        self.connection.executed.append(statement)
-        for prefix, outcome in self.connection.responses:
-            if statement.startswith(prefix):
-                if isinstance(outcome, Exception):
-                    raise outcome
-                columns, rows = outcome
-                self.description = [(name, "string") for name in columns]
-                self._rows = rows
-                return
-        self.description, self._rows = None, []
-
-    def fetchall(self):
-        return self._rows
-
-
-class FakeConnection:
-    """Answers statements by prefix; records everything it was asked to run."""
-
-    def __init__(self, responses=()):
-        self.responses = list(responses)
-        self.executed: list[str] = []
-
-    def cursor(self):
-        return FakeCursor(self)
+from tests.fakes import FakeConnection
 
 
 def land(raw_dir, run_id):

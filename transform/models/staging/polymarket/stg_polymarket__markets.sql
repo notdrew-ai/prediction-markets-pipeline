@@ -1,4 +1,6 @@
--- Grain: one row per market per ingest date (the latest run that day wins).
+-- Grain: one row per market per ingest date per endpoint (the latest run wins).
+-- The endpoint is part of the grain: a market can be in the morning's open
+-- snapshot and refetched by id the same day after it closes. Both rows matter.
 -- Staging only renames, casts and parses. No business logic lives here.
 -- try_cast returns NULL instead of failing the build; the not_null tests in
 -- _polymarket__models.yml then catch any field the API changed under us.
@@ -59,7 +61,7 @@ deduplicated as (
     select *
     from parsed
     qualify row_number() over (
-        partition by market_id, ingest_date
+        partition by market_id, ingest_date, _endpoint
         order by _ingested_at desc, _run_id desc
     ) = 1
 
@@ -67,5 +69,5 @@ deduplicated as (
 
 select
     *,
-    concat_ws('|', market_id, cast(ingest_date as string)) as market_snapshot_id
+    concat_ws('|', market_id, cast(ingest_date as string), _endpoint) as market_snapshot_id
 from deduplicated

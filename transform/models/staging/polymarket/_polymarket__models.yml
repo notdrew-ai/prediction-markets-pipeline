@@ -3,12 +3,17 @@ version: 2
 models:
   - name: stg_polymarket__markets
     description: >
-      One row per Polymarket market per ingest date, typed and cleaned from the
-      raw API payload. Reruns on the same day collapse to the latest run.
+      One row per Polymarket market per ingest date per endpoint, typed and
+      cleaned from the raw API payload. Reruns on the same day collapse to the
+      latest run. Filter on `_endpoint`: markets_open rows are the daily
+      snapshot; markets_by_id rows hold the state of markets that left it.
     columns:
       - name: market_snapshot_id
-        description: Surrogate key, market_id + ingest_date. Proves the grain.
+        description: Surrogate key, market_id + ingest_date + _endpoint. Proves the grain.
         data_tests: [unique, not_null]
+      - name: _endpoint
+        description: How the row was fetched (see the source's `_endpoint`).
+        data_tests: [not_null]
       - name: market_id
         description: Gamma market id.
         data_tests: [not_null]
