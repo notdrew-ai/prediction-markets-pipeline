@@ -1,6 +1,6 @@
 name: Daily ingest
 # Sample runs get a different name, so the gate below never counts them as the day's run.
-run-name: ${{ inputs.max_pages && format('Daily ingest (sample, {0} pages)', inputs.max_pages) || 'Daily ingest' }}
+run-name: ${{ inputs.max_pages && format('Daily ingest (sample, max_pages={0})', inputs.max_pages) || 'Daily ingest' }}
 
 on:
   schedule:
