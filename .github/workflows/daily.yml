@@ -1,9 +1,15 @@
 name: Daily ingest
+# Sample runs get a different name, so the gate below never counts them as the day's run.
+run-name: ${{ inputs.max_pages && format('Daily ingest (sample, {0} pages)', inputs.max_pages) || 'Daily ingest' }}
 
 on:
   schedule:
-    # 11:17 UTC daily. Off the top of the hour, when GitHub's scheduler is busiest.
+    # 11:17 UTC daily, off the top of the hour when GitHub's scheduler is busiest.
+    # GitHub can start scheduled runs hours late or drop them (it skipped 12-01 and
+    # ran 12-02 at 09:03), so 17:17 UTC is a backup. The gate job skips whichever
+    # fires after the day's full run has already succeeded.
     - cron: "17 11 * * *"
+    - cron: "17 17 * * *"
   workflow_dispatch:
     inputs:
       max_pages:
@@ -25,10 +31,44 @@ defaults:
     shell: bash
 
 jobs:
-  ingest:
+  gate:
     # Scheduled runs stay off until the repo variable PIPELINE_ENABLED is "true".
     # Manual runs (workflow_dispatch) always work.
     if: github.event_name == 'workflow_dispatch' || vars.PIPELINE_ENABLED == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      actions: read # to look at today's earlier runs
+    outputs:
+      run: ${{ steps.check.outputs.run }}
+    steps:
+      - name: Skip a scheduled run if today's full run already succeeded
+        id: check
+        env:
+          GH_TOKEN: ${{ github.token }}
+          EVENT: ${{ github.event_name }}
+        run: |
+          if [ "$EVENT" != "schedule" ]; then
+            echo "run=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          today=$(date -u +%F)
+          # Successful full runs on main since 00:00 UTC. A failed run doesn't count,
+          # so the backup also retries a morning failure. If the lookup itself
+          # fails, run anyway: a second run in a day is harmless, a missing one isn't.
+          done_today=$(gh api \
+            "repos/$GITHUB_REPOSITORY/actions/workflows/daily.yml/runs?branch=main&status=success&created=%3E%3D$today&per_page=100" \
+            --jq '[.workflow_runs[] | select(.display_title == "Daily ingest")] | length') || done_today=0
+          if [ "$done_today" -gt 0 ]; then
+            echo "Today's full run already succeeded ($done_today since $today 00:00 UTC). Skipping."
+            echo "run=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "run=true" >> "$GITHUB_OUTPUT"
+          fi
+
+  ingest:
+    needs: gate
+    if: needs.gate.outputs.run == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 30
     env:
