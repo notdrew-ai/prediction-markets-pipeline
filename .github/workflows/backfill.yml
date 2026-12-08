@@ -21,6 +21,10 @@ on:
         description: "Optional page cap for a test run (blank = everything)"
         required: false
         type: string
+  # A pull request that changes this workflow runs it as a 2-page smoke test
+  # (ci_* schemas). A manual run only works once the file is on main.
+  pull_request:
+    paths: [.github/workflows/backfill.yml]
 
 permissions:
   contents: read
@@ -41,9 +45,9 @@ jobs:
     timeout-minutes: 90
     env:
       # Inputs go through env vars, never straight into the shell script.
-      END_DATE_MIN: ${{ inputs.end_date_min }}
-      VOLUME_MIN: ${{ inputs.volume_min }}
-      MAX_PAGES: ${{ inputs.max_pages }}
+      END_DATE_MIN: ${{ inputs.end_date_min || '2025-12-01' }}
+      VOLUME_MIN: ${{ inputs.volume_min || '1000' }}
+      MAX_PAGES: ${{ github.event_name == 'pull_request' && '2' || inputs.max_pages }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
