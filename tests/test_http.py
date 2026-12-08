@@ -110,3 +110,19 @@ def test_backoff_delay_stays_within_bounds(attempt):
 def test_retry_after_parsing(header, expected):
     headers = {"Retry-After": header} if header is not None else {}
     assert retry_after_seconds(httpx.Response(429, headers=headers)) == expected
+
+
+def test_post_json_sends_the_body_and_retries_like_get():
+    seen: list[httpx.Request] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen.append(request)
+        if len(seen) == 1:
+            return httpx.Response(503)
+        return httpx.Response(200, json={"ok": True})
+
+    client, _ = make_client(handler)
+    assert client.post_json("/batch", {"markets": ["1", "2"]}) == {"ok": True}
+    assert [r.method for r in seen] == ["POST", "POST"]
+    assert seen[0].read() == b'{"markets":["1","2"]}'
+    assert client.retry_count == 1

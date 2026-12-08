@@ -15,6 +15,7 @@ from pathlib import Path
 @dataclass(frozen=True)
 class Settings:
     polymarket_gamma_url: str
+    polymarket_clob_url: str
     raw_dir: Path
     http_timeout_s: float
     http_max_attempts: int
@@ -33,6 +34,7 @@ class Settings:
             polymarket_gamma_url=os.getenv(
                 "POLYMARKET_GAMMA_URL", "https://gamma-api.polymarket.com"
             ),
+            polymarket_clob_url=os.getenv("POLYMARKET_CLOB_URL", "https://clob.polymarket.com"),
             raw_dir=Path(os.getenv("RAW_DIR", "data/raw")),
             http_timeout_s=float(os.getenv("HTTP_TIMEOUT_S", "30")),
             http_max_attempts=int(os.getenv("HTTP_MAX_ATTEMPTS", "5")),

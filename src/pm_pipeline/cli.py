@@ -4,6 +4,7 @@
     pm-pipeline ingest polymarket-markets --max-pages 2    # quick sample
     pm-pipeline ingest polymarket-markets --closed --end-date-min 2026-11-23
     pm-pipeline ingest polymarket-refetch --open-run-id 20261201T111800Z
+    pm-pipeline ingest polymarket-price-history --marts-schema marts
     pm-pipeline profile data/raw                           # fields, types, formats
     pm-pipeline check databricks                           # connection test
     pm-pipeline load databricks                            # PUT into volume + COPY INTO
@@ -20,7 +21,7 @@ import json
 import logging
 import sys
 import time
-from collections.abc import Iterator
+from collections.abc import Iterable, Iterator
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
@@ -29,7 +30,7 @@ import httpx
 
 from pm_pipeline.config import Settings
 from pm_pipeline.http import HttpClient
-from pm_pipeline.landing import land_jsonl_gz, new_run_id
+from pm_pipeline.landing import LandingResult, land_jsonl_gz, new_run_id
 from pm_pipeline.profile import find_files, profile_file
 from pm_pipeline.sources.polymarket import (
     PageStats,
@@ -75,6 +76,34 @@ def build_parser() -> argparse.ArgumentParser:
         type=int,
         default=30,
         help="Stop refetching a market this many days after it was last seen open",
+    )
+
+    history = datasets.add_parser(
+        "polymarket-price-history",
+        help="Fetch the CLOB price history of resolved markets that don't have it yet",
+    )
+    history.add_argument(
+        "--marts-schema",
+        default="marts",
+        help="Schema holding dim_markets: marts in prod, ci_marts for branch runs",
+    )
+    history.add_argument(
+        "--max-markets",
+        type=int,
+        default=20_000,
+        help="Cap per run (newest closes first); the rest is picked up by the next run",
+    )
+    history.add_argument(
+        "--part-size",
+        type=int,
+        default=2_000,
+        help="Markets per landed file, so a long run is saved as it goes",
+    )
+    history.add_argument(
+        "--time-budget-minutes",
+        type=float,
+        default=None,
+        help="Start no new part after this long; the next run picks up the rest",
     )
 
     profile = commands.add_parser(
@@ -161,6 +190,7 @@ def load_databricks(settings: Settings) -> dict[str, Any]:
         "files_uploaded": result.files_uploaded,
         "files_skipped": result.files_skipped,
         "rows_inserted": result.rows_inserted,
+        "rows_inserted_by_table": result.rows_inserted_by_table,
         "duration_s": round(time.monotonic() - started, 2),
     }
 
@@ -291,6 +321,96 @@ def ingest_polymarket_refetch(args: argparse.Namespace, settings: Settings) -> d
         }
 
 
+def ingest_polymarket_price_history(args: argparse.Namespace, settings: Settings) -> dict[str, Any]:
+    from pm_pipeline.load import Warehouse, setup_statements
+    from pm_pipeline.price_history import (
+        PRICE_HISTORY_ENDPOINT,
+        fetch_in_parts,
+        find_pending_tokens,
+    )
+    from pm_pipeline.sources.clob import (
+        DEFAULT_FIDELITY_MINUTES,
+        HistoryStats,
+        iter_price_histories,
+    )
+
+    started = time.monotonic()
+    with open_databricks(settings) as connection:
+        warehouse = Warehouse(connection)
+        for statement in setup_statements(settings.databricks_catalog):
+            warehouse.query(statement)  # the price-history table may not exist yet
+        pending = find_pending_tokens(
+            warehouse,
+            settings.databricks_catalog,
+            marts_schema=args.marts_schema,
+            max_markets=args.max_markets,
+        )
+    ingested_at = datetime.now(UTC)
+    run_id = new_run_id(ingested_at)
+    summary: dict[str, Any] = {
+        "source": "polymarket",
+        "endpoint": PRICE_HISTORY_ENDPOINT,
+        "run_id": run_id,
+        "pending": len(pending.markets),
+    }
+    if not pending.markets:
+        log.info("Every decisively resolved market already has its price history")
+        return {**summary, "records": 0, "http_requests": 0, "parts": 0, "paths": []}
+
+    stats = HistoryStats()
+    budget_s = None if args.time_budget_minutes is None else args.time_budget_minutes * 60
+    with HttpClient(
+        settings.polymarket_clob_url,
+        timeout_s=settings.http_timeout_s,
+        max_attempts=settings.http_max_attempts,
+        min_interval_s=settings.http_min_interval_s,
+        user_agent=settings.user_agent,
+    ) as client:
+
+        def land(records: Iterable[dict[str, Any]], part: int) -> LandingResult:
+            result = land_jsonl_gz(
+                records,
+                raw_dir=settings.raw_dir,
+                source="polymarket",
+                endpoint=PRICE_HISTORY_ENDPOINT,
+                run_id=run_id,
+                ingested_at=ingested_at,
+                request_params={
+                    "interval": "max",
+                    "fidelity_minutes": DEFAULT_FIDELITY_MINUTES,
+                    "marts_schema": args.marts_schema,
+                },
+                part=part,
+            )
+            log.info("Landed part %d: %d markets -> %s", part, result.records, result.path)
+            return result
+
+        outcome = fetch_in_parts(
+            pending.markets,
+            fetch=lambda chunk: iter_price_histories(client, chunk, stats=stats),
+            land=land,
+            part_size=args.part_size,
+            time_budget_s=budget_s,
+        )
+        if outcome.stopped_early:
+            log.info(
+                "Time budget spent; %d markets left for the next run",
+                len(pending.markets) - outcome.markets_done,
+            )
+        return {
+            **summary,
+            "records": sum(part.records for part in outcome.parts),
+            "with_points": stats.with_points,
+            "points": stats.points,
+            "left_for_next_run": len(pending.markets) - outcome.markets_done,
+            "http_requests": client.request_count,
+            "http_retries": client.retry_count,
+            "duration_s": round(time.monotonic() - started, 2),
+            "parts": len(outcome.parts),
+            "paths": [str(part.path) for part in outcome.parts],
+        }
+
+
 def main(argv: list[str] | None = None) -> int:
     settings = Settings.from_env()
     logging.basicConfig(
@@ -312,6 +432,11 @@ def main(argv: list[str] | None = None) -> int:
     if args.command == "ingest" and args.dataset == "polymarket-refetch":
         summary = ingest_polymarket_refetch(args, settings)
         log.info("Refetched %s of %s pending markets", summary["records"], summary["pending"])
+        print(json.dumps(summary))
+        return 0
+    if args.command == "ingest" and args.dataset == "polymarket-price-history":
+        summary = ingest_polymarket_price_history(args, settings)
+        log.info("Fetched price history for %s markets", summary["records"])
         print(json.dumps(summary))
         return 0
     if args.command == "profile":

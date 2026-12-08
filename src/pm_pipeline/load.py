@@ -8,8 +8,9 @@ Every step is idempotent, so any part of the job can be rerun safely:
 1. Create the schema, volume and raw table if they don't exist yet.
 2. PUT each local .jsonl.gz file into the volume under the same relative path.
    Files are named by run_id; a file that is already there is skipped.
-3. COPY INTO the raw table. COPY INTO remembers which files it has loaded,
-   so running it twice never duplicates rows.
+3. COPY INTO each raw table. COPY INTO remembers which files it has loaded,
+   so running it twice never duplicates rows. A table whose folder doesn't
+   exist in the volume yet (nothing ever landed for it) is skipped.
 
 Files are read as plain text, one JSON line per row, and the payload stays a
 JSON string. The raw table's schema never changes when the API adds a field.
@@ -20,8 +21,8 @@ from __future__ import annotations
 import logging
 import re
 import time
-from dataclasses import dataclass
-from pathlib import Path
+from dataclasses import dataclass, field
+from pathlib import Path, PurePosixPath
 from typing import Any
 
 import httpx
@@ -31,9 +32,34 @@ log = logging.getLogger(__name__)
 SCHEMA = "raw"
 VOLUME = "landing"
 TABLE = "polymarket_markets"
+PRICE_HISTORY_TABLE = "polymarket_price_history"
+
+
+@dataclass(frozen=True)
+class RawTable:
+    """A raw table and which landed files under the volume's polymarket/ folder feed it."""
+
+    name: str
+    pattern: str
+    comment: str
+
+
+RAW_TABLES = (
+    RawTable(
+        TABLE,
+        "markets_*/ingest_date=*/run_id=*.jsonl.gz",
+        "Raw Polymarket market listings: one row per market per ingestion run.",
+    ),
+    RawTable(
+        PRICE_HISTORY_TABLE,
+        "prices_history/ingest_date=*/run_id=*.jsonl.gz",
+        "Raw Polymarket CLOB price history: one row per outcome token per fetch.",
+    ),
+)
 IDENTIFIER_RE = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
 SAFE_PATH_RE = re.compile(r"[A-Za-z0-9_./=-]+")  # what our landing paths look like
 ALREADY_EXISTS_RE = re.compile(r"already.?exist", re.IGNORECASE)
+PATH_NOT_FOUND_RE = re.compile(r"\bPATH_NOT_FOUND\b")
 HOST_RE = re.compile(r"[a-z0-9-]+(\.[a-z0-9-]+)*\.(databricks\.com|azuredatabricks\.net)")
 HTTP_PATH_RE = re.compile(r"/sql/1\.0/warehouses/[0-9a-f]+")
 TOKEN_RE = re.compile(r"dapi[0-9a-f]{32}(-\d+)?")
@@ -91,18 +117,21 @@ def setup_statements(catalog: str) -> list[str]:
     return [
         f"CREATE SCHEMA IF NOT EXISTS {catalog}.{SCHEMA}",
         f"CREATE VOLUME IF NOT EXISTS {catalog}.{SCHEMA}.{VOLUME}",
-        f"CREATE TABLE IF NOT EXISTS {catalog}.{SCHEMA}.{TABLE} ("
-        " _source STRING, _endpoint STRING, _run_id STRING, _ingested_at TIMESTAMP,"
-        " _request_params STRING, payload STRING, _file_path STRING, _loaded_at TIMESTAMP"
-        ") COMMENT 'Raw Polymarket market listings: one row per market per ingestion run.'",
+        *(
+            f"CREATE TABLE IF NOT EXISTS {catalog}.{SCHEMA}.{table.name} ("
+            " _source STRING, _endpoint STRING, _run_id STRING, _ingested_at TIMESTAMP,"
+            " _request_params STRING, payload STRING, _file_path STRING, _loaded_at TIMESTAMP"
+            f") COMMENT '{table.comment}'"
+            for table in RAW_TABLES
+        ),
     ]
 
 
-def copy_into_statement(catalog: str) -> str:
+def copy_into_statement(catalog: str, table: RawTable = RAW_TABLES[0]) -> str:
     catalog = checked_identifier(catalog)
-    # S608 (SQL built from a string) is safe here: the only variable part is a
-    # catalog name that checked_identifier() has already validated.
-    return f"""COPY INTO {catalog}.{SCHEMA}.{TABLE}
+    # S608 (SQL built from a string) is safe here: the variable parts are a catalog
+    # name that checked_identifier() has validated and constants from RAW_TABLES.
+    return f"""COPY INTO {catalog}.{SCHEMA}.{table.name}
 FROM (
   SELECT
     get_json_object(value, '$._source') AS _source,
@@ -116,7 +145,7 @@ FROM (
   FROM '{volume_root(catalog)}/polymarket/'
 )
 FILEFORMAT = TEXT
-PATTERN = '*/ingest_date=*/run_id=*.jsonl.gz'"""  # noqa: S608
+PATTERN = '{table.pattern}'"""  # noqa: S608
 
 
 @dataclass(frozen=True)
@@ -339,6 +368,12 @@ class LoadResult:
     files_uploaded: int
     files_skipped: int
     rows_inserted: int | None
+    rows_inserted_by_table: dict[str, int | None] = field(default_factory=dict)
+
+
+def feeds(table: RawTable, path: Path, raw_dir: Path) -> bool:
+    """Whether a landed file belongs to this raw table (same rule as COPY INTO's PATTERN)."""
+    return PurePosixPath(path.relative_to(raw_dir).as_posix()).match(table.pattern)
 
 
 def load_raw_files(warehouse: Warehouse, raw_dir: Path, catalog: str) -> LoadResult:
@@ -346,8 +381,23 @@ def load_raw_files(warehouse: Warehouse, raw_dir: Path, catalog: str) -> LoadRes
         warehouse.query(statement)
     files = sorted(raw_dir.rglob("*.jsonl.gz"))
     uploaded, skipped = upload_files(warehouse, files, raw_dir, catalog)
-    copy = warehouse.query(copy_into_statement(catalog))
-    rows_inserted = None
-    if copy.rows and "num_inserted_rows" in copy.columns:
-        rows_inserted = int(copy.rows[0][copy.columns.index("num_inserted_rows")])
-    return LoadResult(len(files), uploaded, skipped, rows_inserted)
+    inserted: dict[str, int | None] = {}
+    for table in RAW_TABLES:
+        try:
+            copy = warehouse.query(copy_into_statement(catalog, table))
+        except Exception as exc:  # the connector raises its own error types
+            # COPY INTO fails when the table's folder isn't in the volume yet. That is
+            # only fine if this load had nothing for the table either.
+            if not PATH_NOT_FOUND_RE.search(str(exc)) or any(
+                feeds(table, path, raw_dir) for path in files
+            ):
+                raise
+            log.info("Nothing landed for %s yet; skipped COPY INTO.", table.name)
+            inserted[table.name] = 0
+            continue
+        inserted[table.name] = None
+        if copy.rows and "num_inserted_rows" in copy.columns:
+            inserted[table.name] = int(copy.rows[0][copy.columns.index("num_inserted_rows")])
+    known = [rows for rows in inserted.values() if rows is not None]
+    rows_inserted = sum(known) if known else None
+    return LoadResult(len(files), uploaded, skipped, rows_inserted, inserted)

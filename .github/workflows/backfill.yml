@@ -42,12 +42,18 @@ defaults:
 jobs:
   backfill:
     runs-on: ubuntu-latest
-    timeout-minutes: 90
+    # Closed-market ingest + load + dbt (~20 min), the 75-minute price-history
+    # budget plus its last part, then the final load and build.
+    timeout-minutes: 150
     env:
       # Inputs go through env vars, never straight into the shell script.
       END_DATE_MIN: ${{ inputs.end_date_min || '2025-12-01' }}
       VOLUME_MIN: ${{ inputs.volume_min || '1000' }}
       MAX_PAGES: ${{ github.event_name == 'pull_request' && '2' || inputs.max_pages }}
+      # Price history: everything for a real backfill, a taste for PR tests. No new
+      # part starts after the budget; the daily job picks up whatever is left.
+      HISTORY_CAP: ${{ github.event_name == 'pull_request' && '100' || '500000' }}
+      HISTORY_BUDGET_MIN: ${{ github.event_name == 'pull_request' && '5' || '75' }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -96,6 +102,38 @@ jobs:
         run: |
           uv run --no-sync dbt build \
             --project-dir transform --profiles-dir transform --target "$DBT_TARGET"
+
+      # Resolved markets get their first outcome's price history from the CLOB, the
+      # forecast source for calibration (ADR 0006). Reads the work list from
+      # dim_markets, so it runs after dbt build. Lands in parts of 2,000 markets.
+      - name: Fetch price history for resolved markets
+        id: history
+        env:
+          DATABRICKS_HOST: ${{ secrets.DATABRICKS_HOST }}
+          DATABRICKS_HTTP_PATH: ${{ secrets.DATABRICKS_HTTP_PATH }}
+          DATABRICKS_TOKEN: ${{ secrets.DATABRICKS_TOKEN }}
+          MARTS_SCHEMA: ${{ github.ref == 'refs/heads/main' && 'marts' || 'ci_marts' }}
+        run: |
+          uv run --no-sync pm-pipeline ingest polymarket-price-history \
+            --marts-schema "$MARTS_SCHEMA" --max-markets "$HISTORY_CAP" \
+            --time-budget-minutes "$HISTORY_BUDGET_MIN" | tee -a run-log.jsonl
+
+      # Runs even if the fetch failed part-way, so the parts it landed are kept.
+      - name: Load the price history and build the models that use it
+        if: ${{ !cancelled() && steps.history.outcome != 'skipped' }}
+        env:
+          DATABRICKS_HOST: ${{ secrets.DATABRICKS_HOST }}
+          DATABRICKS_HTTP_PATH: ${{ secrets.DATABRICKS_HTTP_PATH }}
+          DATABRICKS_TOKEN: ${{ secrets.DATABRICKS_TOKEN }}
+          DBT_TARGET: ${{ github.ref == 'refs/heads/main' && 'prod' || 'ci' }}
+        run: |
+          if [ -d data/raw/polymarket/prices_history ]; then
+            uv run --no-sync pm-pipeline load databricks | tee -a run-log.jsonl
+            uv run --no-sync dbt build --select "source:polymarket.price_history+" \
+              --project-dir transform --profiles-dir transform --target "$DBT_TARGET"
+          else
+            echo "No new price history this run."
+          fi
 
       - name: Run summary
         if: always()
