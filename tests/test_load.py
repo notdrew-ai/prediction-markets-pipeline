@@ -4,19 +4,24 @@ from __future__ import annotations
 
 from datetime import UTC, datetime
 
+import httpx
 import pytest
 
 from pm_pipeline.landing import land_jsonl_gz
 from pm_pipeline.load import (
     Warehouse,
+    WarehouseStartError,
     bare_host,
     check_connection,
     checked_identifier,
     checked_path,
     config_warnings,
+    connect,
     copy_into_statement,
     load_raw_files,
     upload_files,
+    wake_warehouse,
+    warehouse_api_url,
 )
 from tests.fakes import FakeConnection
 
@@ -125,3 +130,140 @@ def test_load_creates_objects_uploads_then_copies(tmp_path):
     assert connection.executed[0] == "CREATE SCHEMA IF NOT EXISTS workspace.raw"
     assert connection.executed[3].startswith("PUT ")
     assert connection.executed[-1].startswith("COPY INTO workspace.raw.polymarket_markets")
+
+
+# --- Waking the warehouse and retrying "try again later" ------------------------
+
+HOST = "https://dbc-example.cloud.databricks.com"
+HTTP_PATH = "/sql/1.0/warehouses/abc123"
+
+
+class FakeTime:
+    def __init__(self):
+        self.now = 0.0
+        self.sleeps: list[float] = []
+
+    def clock(self):
+        return self.now
+
+    def sleep(self, seconds):
+        self.sleeps.append(seconds)
+        self.now += seconds
+
+
+def warehouse_api(states, calls, start_status=200):
+    """Answers GET with the next body from `states` and POST .../start with start_status."""
+    bodies = iter(states)
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        calls.append((request.method, request.url.path))
+        if request.method == "POST":
+            return httpx.Response(start_status, text="" if start_status < 400 else "quota reached")
+        return httpx.Response(200, json=next(bodies))
+
+    return httpx.MockTransport(handler)
+
+
+def wake(states, calls, **kwargs):
+    fake = FakeTime()
+    result = wake_warehouse(
+        HOST,
+        HTTP_PATH,
+        GOOD_TOKEN,
+        transport=warehouse_api(states, calls, kwargs.pop("start_status", 200)),
+        sleep=fake.sleep,
+        clock=fake.clock,
+        **kwargs,
+    )
+    return result, fake
+
+
+def test_warehouse_api_url_comes_from_the_http_path():
+    assert warehouse_api_url(HOST, HTTP_PATH) == (
+        "https://dbc-example.cloud.databricks.com/api/2.0/sql/warehouses/abc123"
+    )
+    with pytest.raises(ValueError, match="should look like"):
+        warehouse_api_url(HOST, "/sql/protocolv1/o/123/abc")
+
+
+def test_a_running_warehouse_is_left_alone():
+    calls: list = []
+    result, _ = wake([{"state": "RUNNING"}], calls)
+    assert (result.state, result.waited_s) == ("RUNNING", 0.0)
+    assert calls == [("GET", "/api/2.0/sql/warehouses/abc123")]
+
+
+def test_a_stopped_warehouse_is_started_and_awaited():
+    calls: list = []
+    result, _ = wake([{"state": "STOPPED"}, {"state": "STARTING"}, {"state": "RUNNING"}], calls)
+    assert [method for method, _ in calls] == ["GET", "POST", "GET", "GET"]
+    assert calls[1][1] == "/api/2.0/sql/warehouses/abc123/start"
+    assert result.waited_s == 20.0
+
+
+def test_a_failed_start_reports_what_databricks_says():
+    calls: list = []
+    failed = {
+        "state": "STOPPED",
+        "health": {
+            "status": "FAILED",
+            "summary": "Compute quota exceeded",
+            "failure_reason": {"code": "WORKSPACE_QUOTA"},
+        },
+    }
+    with pytest.raises(WarehouseStartError, match="Compute quota exceeded"):
+        wake([{"state": "STOPPED"}, {"state": "STARTING"}] + [failed] * 10, calls)
+
+
+def test_a_refused_start_is_explained():
+    calls: list = []
+    with pytest.raises(WarehouseStartError, match="HTTP 400"):
+        wake([{"state": "STOPPED"}], calls, start_status=400)
+
+
+def test_waiting_gives_up_after_the_timeout():
+    calls: list = []
+    with pytest.raises(WarehouseStartError, match="still STARTING"):
+        wake([{"state": "STARTING"}] * 10, calls, timeout_s=30)
+
+
+def test_connect_retries_only_when_told_to_try_again_later(monkeypatch, tmp_path):
+    attempts: list[int] = []
+
+    def flaky_connect(**kwargs):
+        attempts.append(1)
+        if len(attempts) < 3:
+            raise RuntimeError("BAD_REQUEST: Cannot create the resource, please try again later.")
+        return "connection"
+
+    monkeypatch.setattr("databricks.sql.connect", flaky_connect)
+    fake = FakeTime()
+    result = connect(
+        HOST, HTTP_PATH, GOOD_TOKEN, tmp_path, retry_delays_s=(5, 10), sleep=fake.sleep
+    )
+    assert result == "connection"
+    assert fake.sleeps == [5, 10]
+
+
+def test_connect_fails_at_once_on_other_errors(monkeypatch, tmp_path):
+    def refused(**kwargs):
+        raise RuntimeError("401 Unauthorized")
+
+    monkeypatch.setattr("databricks.sql.connect", refused)
+    fake = FakeTime()
+    with pytest.raises(RuntimeError, match="401"):
+        connect(HOST, HTTP_PATH, GOOD_TOKEN, tmp_path, retry_delays_s=(5, 10), sleep=fake.sleep)
+    assert fake.sleeps == []
+
+
+def test_connect_gives_up_after_the_last_retry(monkeypatch, tmp_path):
+    def busy(**kwargs):
+        raise RuntimeError(
+            "RESOURCE_EXHAUSTED: Cannot create the resource, please try again later."
+        )
+
+    monkeypatch.setattr("databricks.sql.connect", busy)
+    fake = FakeTime()
+    with pytest.raises(RuntimeError, match="try again later"):
+        connect(HOST, HTTP_PATH, GOOD_TOKEN, tmp_path, retry_delays_s=(5,), sleep=fake.sleep)
+    assert fake.sleeps == [5]

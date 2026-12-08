@@ -25,6 +25,8 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
+import httpx
+
 from pm_pipeline.config import Settings
 from pm_pipeline.http import HttpClient
 from pm_pipeline.landing import land_jsonl_gz, new_run_id
@@ -111,10 +113,21 @@ def open_databricks(settings: Settings) -> Any:
         raise SystemExit(f"Missing environment variables: {', '.join(missing)}")
 
     # Imported here so ingest-only runs skip the connector.
-    from pm_pipeline.load import config_warnings, connect
+    from pm_pipeline.load import config_warnings, connect, wake_warehouse
 
     for warning in config_warnings(host, http_path, token):
         log.warning(warning)
+    try:
+        warehouse = wake_warehouse(host, http_path, token)
+        log.info("SQL warehouse is %s (waited %.1fs)", warehouse.state, warehouse.waited_s)
+    except httpx.HTTPStatusError as exc:
+        if exc.response.status_code not in (401, 403):
+            raise
+        # A token whose scope leaves out the warehouses API can still run queries.
+        log.warning(
+            "Couldn't check the warehouse through its API (HTTP %d); connecting directly",
+            exc.response.status_code,
+        )
     settings.raw_dir.mkdir(parents=True, exist_ok=True)
     return connect(host, http_path, token, staging_dir=settings.raw_dir)
 

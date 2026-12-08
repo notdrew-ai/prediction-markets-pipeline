@@ -19,9 +19,12 @@ from __future__ import annotations
 
 import logging
 import re
+import time
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
+
+import httpx
 
 log = logging.getLogger(__name__)
 
@@ -142,16 +145,125 @@ class Warehouse:
             return QueryResult(columns=columns, rows=[list(row) for row in cursor.fetchall()])
 
 
-def connect(host: str, http_path: str, token: str, staging_dir: Path) -> Any:
-    """Open a SQL warehouse connection that may PUT files from staging_dir only."""
+WAREHOUSE_PATH_RE = re.compile(r"/sql/1\.0/warehouses/([0-9a-f]+)/?$")
+# What Databricks says when it can't provide compute right now (capacity or quota).
+TRY_LATER_RE = re.compile(r"cannot create the resource|resource_exhausted|try again later", re.I)
+CONNECT_RETRY_DELAYS_S = (30.0, 60.0)
+
+
+class WarehouseStartError(RuntimeError):
+    """The SQL warehouse didn't reach RUNNING. The message carries Databricks' reason."""
+
+
+@dataclass(frozen=True)
+class WarehouseState:
+    state: str
+    waited_s: float
+    health: str | None
+
+
+def warehouse_api_url(host: str, http_path: str) -> str:
+    match = WAREHOUSE_PATH_RE.search(http_path.strip())
+    if not match:
+        raise ValueError("DATABRICKS_HTTP_PATH should look like /sql/1.0/warehouses/<id>")
+    return f"https://{bare_host(host)}/api/2.0/sql/warehouses/{match.group(1)}"
+
+
+def describe_health(body: dict[str, Any]) -> str | None:
+    """The warehouse's health status, summary and failure code, if Databricks gives any."""
+    health = body.get("health") or {}
+    reason = health.get("failure_reason") or {}
+    parts = [health.get("status"), health.get("summary"), reason.get("code")]
+    return " | ".join(str(part) for part in parts if part) or None
+
+
+def wake_warehouse(
+    host: str,
+    http_path: str,
+    token: str,
+    *,
+    timeout_s: float = 300.0,
+    poll_s: float = 10.0,
+    transport: httpx.BaseTransport | None = None,
+    sleep: Any = time.sleep,
+    clock: Any = time.monotonic,
+) -> WarehouseState:
+    """Start the SQL warehouse through the SQL Warehouses API and wait until it runs.
+
+    Without this, the first query starts the warehouse as a side effect, and when
+    Databricks can't provide compute the only message is "Cannot create the
+    resource, please try again later". Starting it explicitly shows the state,
+    the wait, and Databricks' own health summary in the log.
+    """
+    url = warehouse_api_url(host, http_path)
+    headers = {"Authorization": f"Bearer {token}"}
+    started = clock()
+    start_requested_at: float | None = None
+    with httpx.Client(headers=headers, timeout=30.0, transport=transport) as client:
+        while True:
+            response = client.get(url)
+            response.raise_for_status()
+            body = response.json()
+            state = str(body.get("state"))
+            waited = round(clock() - started, 1)
+            if state == "RUNNING":
+                return WarehouseState(state=state, waited_s=waited, health=describe_health(body))
+            if state in {"DELETED", "DELETING"}:
+                raise WarehouseStartError(f"The SQL warehouse is {state}.")
+            if state == "STOPPED":
+                if start_requested_at is None:
+                    start = client.post(f"{url}/start")
+                    if start.status_code >= 400:
+                        raise WarehouseStartError(
+                            "Databricks refused to start the warehouse "
+                            f"(HTTP {start.status_code}): {start.text[:300]}"
+                        )
+                    start_requested_at = clock()
+                elif clock() - start_requested_at > 60:
+                    raise WarehouseStartError(
+                        "The warehouse stopped again after a start was requested. "
+                        f"Databricks says: {describe_health(body) or 'no reason given'}"
+                    )
+            if waited > timeout_s:
+                raise WarehouseStartError(
+                    f"The warehouse is still {state} after {waited:.0f}s. "
+                    f"Databricks says: {describe_health(body) or 'no reason given'}"
+                )
+            sleep(poll_s)
+
+
+def connect(
+    host: str,
+    http_path: str,
+    token: str,
+    staging_dir: Path,
+    *,
+    retry_delays_s: tuple[float, ...] = CONNECT_RETRY_DELAYS_S,
+    sleep: Any = time.sleep,
+) -> Any:
+    """Open a SQL warehouse connection that may PUT files from staging_dir only.
+
+    Retries a few times when Databricks answers "try again later", which is what it
+    says when it briefly can't provide compute. Any other error fails at once.
+    """
     from databricks import sql  # imported here so ingest-only runs skip it
 
-    return sql.connect(
-        server_hostname=bare_host(host),
-        http_path=http_path,
-        access_token=token,
-        staging_allowed_local_path=str(staging_dir.resolve()),
-    )
+    for attempt, delay in enumerate((*retry_delays_s, None), start=1):
+        try:
+            return sql.connect(
+                server_hostname=bare_host(host),
+                http_path=http_path,
+                access_token=token,
+                staging_allowed_local_path=str(staging_dir.resolve()),
+            )
+        except Exception as exc:
+            if delay is None or not TRY_LATER_RE.search(str(exc)):
+                raise
+            log.warning(
+                "Databricks said to try again later (attempt %d); waiting %.0fs", attempt, delay
+            )
+            sleep(delay)
+    raise AssertionError("unreachable")  # pragma: no cover
 
 
 def check_connection(warehouse: Warehouse) -> dict[str, Any]:
