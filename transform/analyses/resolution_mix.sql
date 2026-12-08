@@ -5,7 +5,7 @@
 select
     coalesce(resolution_type, 'not refetched') as resolution_type,
     count(*) as markets,
-    round(count(*) / sum(count(*)) over (), 3) as share,
+    round(count(*) / sum(count(*)) over (), 3) as share_of_markets,
     sum(snapshot_days) as market_days
 from {{ ref('dim_markets') }}
 group by resolution_type
