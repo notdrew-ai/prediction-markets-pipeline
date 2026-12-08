@@ -74,7 +74,7 @@ jobs:
     needs: gate
     if: needs.gate.outputs.run == 'true'
     runs-on: ubuntu-latest
-    # A normal day is ~3 minutes; a price-history catch-up (20,000 markets) adds ~10.
+    # A normal day takes ~5 minutes; a price-history catch-up adds up to ~22.
     timeout-minutes: 45
     env:
       # Inputs go through env vars, never straight into the shell script (injection-safe).
@@ -200,9 +200,11 @@ jobs:
           uv run --no-sync dbt build "${dbt_args[@]}"
 
       # Resolved markets get their first outcome's price history from the CLOB, the
-      # forecast source for markets without daily snapshots (ADR 0006). Reads the
-      # work list from dim_markets, so it runs after dbt build. Skipped for samples.
+      # forecast source for calibration (ADR 0006). Reads the work list from
+      # dim_markets, so it runs after dbt build. Skipped for samples. Lands in
+      # parts and starts no new part after 20 minutes; the next run carries on.
       - name: Fetch price history for resolved markets
+        id: history
         if: env.MAX_PAGES == ''
         env:
           DATABRICKS_HOST: ${{ secrets.DATABRICKS_HOST }}
@@ -211,10 +213,12 @@ jobs:
           MARTS_SCHEMA: ${{ github.ref == 'refs/heads/main' && 'marts' || 'ci_marts' }}
         run: |
           uv run --no-sync pm-pipeline ingest polymarket-price-history \
-            --marts-schema "$MARTS_SCHEMA" --max-markets 20000 | tee -a run-log.jsonl
+            --marts-schema "$MARTS_SCHEMA" --max-markets 100000 --time-budget-minutes 20 \
+            | tee -a run-log.jsonl
 
+      # Runs even if the fetch failed part-way, so the parts it landed are kept.
       - name: Load the price history and build the models that use it
-        if: env.MAX_PAGES == ''
+        if: ${{ !cancelled() && steps.history.outcome != 'skipped' }}
         env:
           DATABRICKS_HOST: ${{ secrets.DATABRICKS_HOST }}
           DATABRICKS_HTTP_PATH: ${{ secrets.DATABRICKS_HTTP_PATH }}

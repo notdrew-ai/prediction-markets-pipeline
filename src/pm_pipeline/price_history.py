@@ -7,13 +7,22 @@ picks decisively resolved markets from `dim_markets` that have no history row
 yet, newest close first, up to a cap per run. Every fetched token is stored,
 even one with no points, so nothing is asked for twice; a capped run leaves the
 rest for the next run.
+
+A big work list is fetched in parts, each landed as its own file, and a run
+can be given a time budget: once it is spent, no new part starts. What was
+fetched is then loaded and the next run carries on, so a slow API or a job
+timeout never throws away an hour of fetching.
 """
 
 from __future__ import annotations
 
 import re
-from dataclasses import dataclass
+import time
+from collections.abc import Callable, Iterable, Sequence
+from dataclasses import dataclass, field
+from typing import Any
 
+from pm_pipeline.landing import LandingResult
 from pm_pipeline.load import PRICE_HISTORY_TABLE, SCHEMA, Warehouse, checked_identifier
 
 MARKET_ID_RE = re.compile(r"\d{1,18}")
@@ -60,3 +69,38 @@ def find_pending_tokens(
             raise ValueError(f"Unexpected token id for market {market_id}: {token_id!r}")
         markets.append((market_id, token_id))
     return PendingTokens(markets=markets)
+
+
+@dataclass(frozen=True)
+class PartsOutcome:
+    parts: list[LandingResult] = field(default_factory=list)
+    markets_done: int = 0
+    stopped_early: bool = False
+
+
+def fetch_in_parts(
+    markets: Sequence[tuple[str, str]],
+    *,
+    fetch: Callable[[Sequence[tuple[str, str]]], Iterable[dict[str, Any]]],
+    land: Callable[[Iterable[dict[str, Any]], int], LandingResult],
+    part_size: int,
+    time_budget_s: float | None = None,
+    clock: Callable[[], float] = time.monotonic,
+) -> PartsOutcome:
+    """Fetch and land `markets` part by part, numbered from 1.
+
+    The budget is checked before each part after the first, so every run makes
+    progress and a part that has started always finishes.
+    """
+    if part_size < 1:
+        raise ValueError("part_size must be at least 1")
+    started = clock()
+    parts: list[LandingResult] = []
+    done = 0
+    for start in range(0, len(markets), part_size):
+        if parts and time_budget_s is not None and clock() - started >= time_budget_s:
+            return PartsOutcome(parts, done, stopped_early=True)
+        chunk = markets[start : start + part_size]
+        parts.append(land(fetch(chunk), len(parts) + 1))
+        done += len(chunk)
+    return PartsOutcome(parts, done, stopped_early=False)

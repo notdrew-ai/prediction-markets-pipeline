@@ -64,3 +64,33 @@ def test_failed_stream_leaves_no_partial_file(tmp_path):
 
 def test_run_id_is_sortable_utc():
     assert new_run_id(INGESTED_AT) == "20261130T152233Z"
+
+
+def test_a_part_number_goes_into_the_file_name_but_not_the_run_id(tmp_path):
+    result = land_jsonl_gz(
+        [{"id": "1"}],
+        raw_dir=tmp_path,
+        source="polymarket",
+        endpoint="prices_history",
+        run_id="20261208T120000Z",
+        ingested_at=datetime(2026, 12, 8, 12, tzinfo=UTC),
+        part=7,
+    )
+
+    assert result.path.name == "run_id=20261208T120000Z-part0007.jsonl.gz"
+    with gzip.open(result.path, "rt") as fh:
+        assert json.loads(fh.readline())["_run_id"] == "20261208T120000Z"
+
+
+@pytest.mark.parametrize("part", [0, 10_000])
+def test_part_numbers_are_bounded(tmp_path, part):
+    with pytest.raises(ValueError, match="part"):
+        land_jsonl_gz(
+            [],
+            raw_dir=tmp_path,
+            source="polymarket",
+            endpoint="prices_history",
+            run_id="20261208T120000Z",
+            ingested_at=datetime(2026, 12, 8, 12, tzinfo=UTC),
+            part=part,
+        )

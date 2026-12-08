@@ -21,7 +21,7 @@ import json
 import logging
 import sys
 import time
-from collections.abc import Iterator
+from collections.abc import Iterable, Iterator
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
@@ -30,7 +30,7 @@ import httpx
 
 from pm_pipeline.config import Settings
 from pm_pipeline.http import HttpClient
-from pm_pipeline.landing import land_jsonl_gz, new_run_id
+from pm_pipeline.landing import LandingResult, land_jsonl_gz, new_run_id
 from pm_pipeline.profile import find_files, profile_file
 from pm_pipeline.sources.polymarket import (
     PageStats,
@@ -92,6 +92,18 @@ def build_parser() -> argparse.ArgumentParser:
         type=int,
         default=20_000,
         help="Cap per run (newest closes first); the rest is picked up by the next run",
+    )
+    history.add_argument(
+        "--part-size",
+        type=int,
+        default=2_000,
+        help="Markets per landed file, so a long run is saved as it goes",
+    )
+    history.add_argument(
+        "--time-budget-minutes",
+        type=float,
+        default=None,
+        help="Start no new part after this long; the next run picks up the rest",
     )
 
     profile = commands.add_parser(
@@ -311,7 +323,11 @@ def ingest_polymarket_refetch(args: argparse.Namespace, settings: Settings) -> d
 
 def ingest_polymarket_price_history(args: argparse.Namespace, settings: Settings) -> dict[str, Any]:
     from pm_pipeline.load import Warehouse, setup_statements
-    from pm_pipeline.price_history import PRICE_HISTORY_ENDPOINT, find_pending_tokens
+    from pm_pipeline.price_history import (
+        PRICE_HISTORY_ENDPOINT,
+        fetch_in_parts,
+        find_pending_tokens,
+    )
     from pm_pipeline.sources.clob import (
         DEFAULT_FIDELITY_MINUTES,
         HistoryStats,
@@ -339,9 +355,10 @@ def ingest_polymarket_price_history(args: argparse.Namespace, settings: Settings
     }
     if not pending.markets:
         log.info("Every decisively resolved market already has its price history")
-        return {**summary, "records": 0, "http_requests": 0, "path": None}
+        return {**summary, "records": 0, "http_requests": 0, "parts": 0, "paths": []}
 
     stats = HistoryStats()
+    budget_s = None if args.time_budget_minutes is None else args.time_budget_minutes * 60
     with HttpClient(
         settings.polymarket_clob_url,
         timeout_s=settings.http_timeout_s,
@@ -349,29 +366,48 @@ def ingest_polymarket_price_history(args: argparse.Namespace, settings: Settings
         min_interval_s=settings.http_min_interval_s,
         user_agent=settings.user_agent,
     ) as client:
-        result = land_jsonl_gz(
-            iter_price_histories(client, pending.markets, stats=stats),
-            raw_dir=settings.raw_dir,
-            source="polymarket",
-            endpoint=PRICE_HISTORY_ENDPOINT,
-            run_id=run_id,
-            ingested_at=ingested_at,
-            request_params={
-                "interval": "max",
-                "fidelity_minutes": DEFAULT_FIDELITY_MINUTES,
-                "tokens_requested": len(pending.markets),
-                "marts_schema": args.marts_schema,
-            },
+
+        def land(records: Iterable[dict[str, Any]], part: int) -> LandingResult:
+            result = land_jsonl_gz(
+                records,
+                raw_dir=settings.raw_dir,
+                source="polymarket",
+                endpoint=PRICE_HISTORY_ENDPOINT,
+                run_id=run_id,
+                ingested_at=ingested_at,
+                request_params={
+                    "interval": "max",
+                    "fidelity_minutes": DEFAULT_FIDELITY_MINUTES,
+                    "marts_schema": args.marts_schema,
+                },
+                part=part,
+            )
+            log.info("Landed part %d: %d markets -> %s", part, result.records, result.path)
+            return result
+
+        outcome = fetch_in_parts(
+            pending.markets,
+            fetch=lambda chunk: iter_price_histories(client, chunk, stats=stats),
+            land=land,
+            part_size=args.part_size,
+            time_budget_s=budget_s,
         )
+        if outcome.stopped_early:
+            log.info(
+                "Time budget spent; %d markets left for the next run",
+                len(pending.markets) - outcome.markets_done,
+            )
         return {
             **summary,
-            "records": result.records,
+            "records": sum(part.records for part in outcome.parts),
             "with_points": stats.with_points,
             "points": stats.points,
+            "left_for_next_run": len(pending.markets) - outcome.markets_done,
             "http_requests": client.request_count,
             "http_retries": client.retry_count,
             "duration_s": round(time.monotonic() - started, 2),
-            "path": str(result.path),
+            "parts": len(outcome.parts),
+            "paths": [str(part.path) for part in outcome.parts],
         }
 
 

@@ -9,6 +9,9 @@ Each line is an envelope: lineage metadata plus the untouched API payload.
 Idempotency: every run writes a *new* file named by its run_id, so a rerun
 never overwrites or corrupts an earlier one. Downstream, staging keeps one row
 per market per day (latest run wins), so rerunning a day yields the same tables.
+
+A long run can land in parts (run_id=<run_id>-part0001.jsonl.gz, ...), so what
+it fetched is safe on disk part by part instead of only at the very end.
 """
 
 from __future__ import annotations
@@ -42,10 +45,14 @@ def land_jsonl_gz(
     run_id: str,
     ingested_at: datetime,
     request_params: dict[str, Any] | None = None,
+    part: int | None = None,
 ) -> LandingResult:
     """Stream records to disk. Writes to a temp file, then renames atomically."""
+    if part is not None and not 1 <= part <= 9999:
+        raise ValueError("part must be between 1 and 9999")
     partition = f"ingest_date={ingested_at.date().isoformat()}"
-    path = raw_dir / source / endpoint / partition / f"run_id={run_id}.jsonl.gz"
+    suffix = "" if part is None else f"-part{part:04d}"
+    path = raw_dir / source / endpoint / partition / f"run_id={run_id}{suffix}.jsonl.gz"
     path.parent.mkdir(parents=True, exist_ok=True)
     tmp = path.with_name(path.name + ".tmp")
     count = 0

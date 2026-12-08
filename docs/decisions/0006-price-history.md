@@ -11,10 +11,11 @@
 
 ## How it works
 
-1. **Work list:** decisively resolved markets in `dim_markets` with a first-outcome token and no history row yet, newest close first. Capped per run: 20,000 in the daily job, 500,000 in the backfill. The rest waits for the next run.
+1. **Work list:** decisively resolved markets in `dim_markets` with a first-outcome token and no history row yet, newest close first. Capped per run: 100,000 in the daily job, 500,000 in the backfill. The rest waits for the next run.
 2. **Fetch:** 20 tokens per request (the documented cap), `interval = max`, `fidelity = 720` minutes. Finer fidelity returns nothing for resolved markets (reported by API users). The step fails loudly if the answer has an unexpected shape or includes tokens that weren't asked for.
 3. **Store:** one raw row per token per fetch, including tokens with no points, so nothing is asked for twice. The loader now feeds two raw tables from the same volume, each with its own file pattern.
-4. **Model:** `stg_polymarket__price_history` has one row per token per point (unique per token and time, prices between 0 and 1).
+4. **Long runs:** the work list is fetched in parts of 2,000 markets, each landed as its own file (`run_id=<id>-part0001.jsonl.gz`). A run can have a time budget (20 minutes in the daily job, 75 in the backfill): once it's spent, no new part starts. The load step runs even if the fetch failed part-way. So a timeout or an API outage costs one part at most, and the next run picks up the rest.
+5. **Model:** `stg_polymarket__price_history` has one row per token per point (unique per token and time, prices between 0 and 1).
 
 ## Why this way
 
