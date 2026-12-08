@@ -166,3 +166,24 @@ def test_by_id_fails_loudly_if_the_filter_is_ignored():
 )
 def test_is_settled(market, expected):
     assert is_settled(market) is expected
+
+
+def test_by_id_stops_once_every_id_is_back():
+    # Like Gamma: a full page carries a next cursor even when nothing is left.
+    requests: list[httpx.Request] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        requests.append(request)
+        if "after_cursor" in request.url.params:
+            return httpx.Response(200, json={"markets": []})
+        ids = request.url.params.get_list("id")
+        body = {"markets": [{"id": i} for i in ids]}
+        if len(ids) == 100:
+            body["next_cursor"] = f"cursor-after-{ids[-1]}"
+        return httpx.Response(200, json=body)
+
+    markets = list(iter_markets_by_id(client_for(handler), list(range(1, 251))))
+
+    assert len(markets) == 250
+    assert len(requests) == 3  # was 5: two full chunks each paid for an empty page
+    assert not any("after_cursor" in r.url.params for r in requests)

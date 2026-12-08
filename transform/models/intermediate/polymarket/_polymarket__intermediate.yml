@@ -1,0 +1,64 @@
+version: 2
+
+models:
+  - name: int_polymarket__market_days
+    description: >
+      One row per market per day it was in the daily open-market snapshot, at the
+      ingest's volume cutoff (var `min_volume_usd`, ADR 0003). Prices are parsed
+      to numbers; the first outcome's price is the market's forecast.
+    columns:
+      - name: market_day_id
+        description: Surrogate key, market_id + snapshot_date. Proves the grain.
+        data_tests: [unique, not_null]
+      - name: market_id
+        data_tests: [not_null]
+      - name: snapshot_date
+        description: UTC date of the snapshot (the ingest date).
+        data_tests: [not_null]
+      - name: first_outcome_price
+        description: >
+          Price of the first listed outcome ("Yes", or the first team named), read
+          as the market's probability that it wins.
+        data_tests:
+          - not_null_proportion:
+              arguments:
+                at_least: 0.99
+          - in_range:
+              arguments:
+                min_value: 0
+                max_value: 1
+      - name: volume_usd
+        description: Lifetime traded volume in USD. At or above the cutoff by construction.
+        data_tests:
+          - in_range:
+              arguments:
+                min_value: "{{ var('min_volume_usd') }}"
+
+  - name: int_polymarket__market_resolutions
+    description: >
+      One row per market refetched after it left the open snapshot, from its
+      latest refetch: when it closed and how it resolved. Uses the same "settled"
+      rule as the refetch step.
+    columns:
+      - name: market_id
+        data_tests: [unique, not_null]
+      - name: resolution_type
+        description: >
+          decisive (one outcome paid 1, the rest 0), split (every outcome paid 0.5),
+          other (settled some other way), or unsettled (closed but not final yet).
+        data_tests:
+          - not_null
+          - accepted_values:
+              arguments:
+                values: [decisive, split, other, unsettled]
+      - name: winning_outcome_position
+        description: 1-based position of the outcome that paid 1. Null unless decisive.
+        data_tests:
+          - not_null:
+              config:
+                where: "resolution_type = 'decisive'"
+      - name: closed_at
+        data_tests:
+          - not_null:
+              config:
+                where: "is_settled"

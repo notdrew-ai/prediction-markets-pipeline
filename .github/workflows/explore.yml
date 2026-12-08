@@ -1,7 +1,8 @@
 name: Explore (run a saved analysis)
 
 # Ad-hoc questions are saved as SQL in transform/analyses/, reviewed like code,
-# and run here against the prod models. Results print to the run summary.
+# and run here against the prod models (or a branch's ci_* models, to check a
+# change before it merges). Results print to the run summary.
 on:
   workflow_dispatch:
     inputs:
@@ -9,6 +10,12 @@ on:
         description: "File name in transform/analyses/, without .sql"
         required: true
         type: string
+      target:
+        description: "prod, or ci for the models a branch run built"
+        required: true
+        default: prod
+        type: choice
+        options: [prod, ci]
 
 permissions:
   contents: read
@@ -23,6 +30,7 @@ jobs:
     timeout-minutes: 15
     env:
       ANALYSIS: ${{ inputs.analysis }}
+      DBT_TARGET: ${{ inputs.target }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -45,9 +53,9 @@ jobs:
           DATABRICKS_TOKEN: ${{ secrets.DATABRICKS_TOKEN }}
         run: |
           {
-            echo "### $ANALYSIS"
+            echo "### $ANALYSIS ($DBT_TARGET)"
             echo '```'
             uv run --no-sync dbt --quiet show --select "$ANALYSIS" --limit 100 \
-              --project-dir transform --profiles-dir transform --target prod
+              --project-dir transform --profiles-dir transform --target "$DBT_TARGET"
             echo '```'
           } | tee -a "$GITHUB_STEP_SUMMARY"

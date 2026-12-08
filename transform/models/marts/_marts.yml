@@ -1,0 +1,53 @@
+version: 2
+
+models:
+  - name: dim_markets
+    description: >
+      One row per market that has been in the daily snapshot at the volume cutoff:
+      what it asks, its parent event, which days we saw it, and how it resolved.
+    columns:
+      - name: market_id
+        data_tests: [unique, not_null]
+      - name: question
+        data_tests: [not_null]
+      - name: resolution_type
+        description: >
+          decisive, split, other or unsettled (see int_polymarket__market_resolutions).
+          Null while the market hasn't been refetched, which mostly means still open.
+        data_tests:
+          - accepted_values:
+              arguments:
+                values: [decisive, split, other, unsettled]
+      - name: is_resolved
+        description: True once the market's result is final.
+        data_tests: [not_null]
+
+  - name: fct_market_days
+    description: >
+      One row per market per snapshot day: the market's forecast that day (first
+      outcome's price), trading activity, and, for decisively resolved markets,
+      whether the first outcome won and how many hours before the close the
+      snapshot was taken. The input for calibration.
+    columns:
+      - name: market_day_id
+        data_tests: [unique, not_null]
+      - name: market_id
+        data_tests:
+          - not_null
+          - relationships:
+              arguments:
+                to: ref('dim_markets')
+                field: market_id
+      - name: first_outcome_won
+        description: 1 if the first listed outcome won, 0 if not. Null unless decisive.
+        data_tests:
+          - accepted_values:
+              arguments:
+                values: [0, 1]
+                quote: false
+      - name: first_outcome_price
+        data_tests:
+          - in_range:
+              arguments:
+                min_value: 0
+                max_value: 1
