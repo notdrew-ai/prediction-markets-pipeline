@@ -28,6 +28,9 @@ models:
                 values: [markets_by_id, markets_closed]
       - name: question
         data_tests: [not_null]
+      - name: is_yes_no
+        description: True when the outcomes are exactly ["Yes", "No"].
+        data_tests: [not_null]
       - name: resolution_type
         description: >
           decisive, split, other or unsettled (see int_polymarket__market_resolutions).
@@ -69,3 +72,50 @@ models:
               arguments:
                 min_value: 0
                 max_value: 1
+
+  - name: fct_forecasts
+    description: >
+      One row per decisively resolved market per horizon (24 hours and 7 days
+      before the close): the first outcome's CLOB price at the last 12-hour point
+      at least that long before the close, and whether it won. Markets without a
+      point in that window have no row at that horizon. The input for calibration
+      and the Brier score (ADR 0007).
+    columns:
+      - name: forecast_id
+        data_tests: [unique, not_null]
+      - name: market_id
+        data_tests:
+          - not_null
+          - relationships:
+              arguments:
+                to: ref('dim_markets')
+                field: market_id
+      - name: horizon_hours
+        description: 24 or 168 (7 days).
+        data_tests:
+          - not_null
+          - accepted_values:
+              arguments:
+                values: [24, 168]
+                quote: false
+      - name: hours_before_close
+        description: How long before the close the price was taken, between the horizon and 12 hours more.
+      - name: first_outcome_price
+        data_tests:
+          - not_null
+          - in_range:
+              arguments:
+                min_value: 0
+                max_value: 1
+      - name: first_outcome_won
+        description: 1 if the first listed outcome won, 0 if another did.
+        data_tests:
+          - not_null
+          - accepted_values:
+              arguments:
+                values: [0, 1]
+                quote: false
+      - name: squared_error
+        description: (price - outcome)^2. The Brier score is its mean; lower is better.
+      - name: price_bucket
+        description: 0 for 0-10%, 1 for 10-20%, ..., 9 for 90-100%.
