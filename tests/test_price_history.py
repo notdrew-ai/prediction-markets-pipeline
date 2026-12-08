@@ -18,6 +18,7 @@ from pm_pipeline.landing import LandingResult
 from pm_pipeline.load import RAW_TABLES, Warehouse, feeds
 from pm_pipeline.price_history import (
     EMPTY_IS_FINAL_AFTER_HOURS,
+    MIN_HOURS_OPEN,
     fetch_in_parts,
     find_pending_tokens,
     pending_statement,
@@ -44,6 +45,12 @@ def test_an_empty_answer_soon_after_the_close_is_asked_again():
     assert "where fetches.has_points" in sql
     assert f"closed_markets.closed_at + interval {EMPTY_IS_FINAL_AFTER_HOURS} hours" in sql
     assert EMPTY_IS_FINAL_AFTER_HOURS == 24
+
+
+def test_markets_open_for_less_than_a_day_are_skipped():
+    sql = pending_statement("workspace", "marts", 500)
+    assert f"dim_markets.starts_at + interval {MIN_HOURS_OPEN} hours" in sql
+    assert MIN_HOURS_OPEN == 24  # the shortest forecast horizon (ADR 0007)
 
 
 @pytest.mark.parametrize("schema", ["marts; drop table x", "ci-marts"])
