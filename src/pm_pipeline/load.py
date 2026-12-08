@@ -125,15 +125,56 @@ class QueryResult:
     rows: list[list[Any]]
 
 
-class Warehouse:
-    """Runs SQL on one open connection (a DB-API connection from databricks-sql-connector)."""
+# Errors that mean "not right now" rather than "wrong": compute that couldn't be
+# provided, or a server-side timeout (seen 12-08: "DEADLINE_EXCEEDED: Failed to sign
+# the Databricks URL" on the first PUT after a cold start).
+TRANSIENT_RE = re.compile(
+    r"cannot create the resource|resource_exhausted|try again later|"
+    r"deadline_exceeded|temporarily_unavailable",
+    re.IGNORECASE,
+)
+QUERY_RETRY_DELAYS_S = (10.0, 30.0)
 
-    def __init__(self, connection: Any) -> None:
+
+class Warehouse:
+    """Runs SQL on one open connection (a DB-API connection from databricks-sql-connector).
+
+    A statement that hits a transient error is tried again (10s, then 30s later).
+    That's safe for everything this pipeline runs: DDL uses IF NOT EXISTS, a repeated
+    PUT reports "already exists" and is skipped, COPY INTO skips files it already
+    loaded, and the rest are reads.
+    """
+
+    def __init__(
+        self,
+        connection: Any,
+        *,
+        retry_delays_s: tuple[float, ...] = QUERY_RETRY_DELAYS_S,
+        sleep: Any = time.sleep,
+    ) -> None:
         self._connection = connection
+        self._retry_delays_s = retry_delays_s
+        self._sleep = sleep
 
     def query(self, statement: str, parameters: dict[str, Any] | None = None) -> QueryResult:
         """Run one statement. Values go in `parameters` (named `:markers`), never
         pasted into the SQL text."""
+        for attempt, delay in enumerate((*self._retry_delays_s, None), start=1):
+            try:
+                return self._run(statement, parameters)
+            except Exception as exc:
+                if delay is None or not TRANSIENT_RE.search(str(exc)):
+                    raise
+                log.warning(
+                    "Transient error (attempt %d), retrying in %.0fs: %s",
+                    attempt,
+                    delay,
+                    str(exc).splitlines()[0][:160],
+                )
+                self._sleep(delay)
+        raise AssertionError("unreachable")  # pragma: no cover
+
+    def _run(self, statement: str, parameters: dict[str, Any] | None) -> QueryResult:
         with self._connection.cursor() as cursor:
             if parameters:
                 cursor.execute(statement, parameters)
@@ -146,8 +187,6 @@ class Warehouse:
 
 
 WAREHOUSE_PATH_RE = re.compile(r"/sql/1\.0/warehouses/([0-9a-f]+)/?$")
-# What Databricks says when it can't provide compute right now (capacity or quota).
-TRY_LATER_RE = re.compile(r"cannot create the resource|resource_exhausted|try again later", re.I)
 CONNECT_RETRY_DELAYS_S = (30.0, 60.0)
 
 
@@ -243,8 +282,9 @@ def connect(
 ) -> Any:
     """Open a SQL warehouse connection that may PUT files from staging_dir only.
 
-    Retries a few times when Databricks answers "try again later", which is what it
-    says when it briefly can't provide compute. Any other error fails at once.
+    Retries a few times on a transient error, such as "try again later", which is
+    what Databricks says when it briefly can't provide compute. Any other error
+    fails at once.
     """
     from databricks import sql  # imported here so ingest-only runs skip it
 
@@ -257,7 +297,7 @@ def connect(
                 staging_allowed_local_path=str(staging_dir.resolve()),
             )
         except Exception as exc:
-            if delay is None or not TRY_LATER_RE.search(str(exc)):
+            if delay is None or not TRANSIENT_RE.search(str(exc)):
                 raise
             log.warning(
                 "Databricks said to try again later (attempt %d); waiting %.0fs", attempt, delay

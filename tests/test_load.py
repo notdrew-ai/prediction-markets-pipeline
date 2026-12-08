@@ -267,3 +267,50 @@ def test_connect_gives_up_after_the_last_retry(monkeypatch, tmp_path):
     with pytest.raises(RuntimeError, match="try again later"):
         connect(HOST, HTTP_PATH, GOOD_TOKEN, tmp_path, retry_delays_s=(5,), sleep=fake.sleep)
     assert fake.sleeps == [5]
+
+
+def test_a_transient_error_is_retried_then_succeeds(tmp_path):
+    path = land(tmp_path, "20261130T120000Z")
+    timeout = RuntimeError("DEADLINE_EXCEEDED: Failed to sign the Databricks URL.")
+    connection = FakeConnection([("PUT", [timeout, (["ok"], [])])])
+    fake = FakeTime()
+    warehouse = Warehouse(connection, retry_delays_s=(10, 30), sleep=fake.sleep)
+    assert upload_files(warehouse, [path], tmp_path, "workspace") == (1, 0)
+    assert fake.sleeps == [10]
+    assert len(connection.executed) == 2
+
+
+def test_a_retried_put_that_had_landed_counts_as_already_there(tmp_path):
+    # The first PUT timed out on our side but reached the volume; the retry says so.
+    path = land(tmp_path, "20261130T120000Z")
+    connection = FakeConnection(
+        [
+            (
+                "PUT",
+                [
+                    RuntimeError("DEADLINE_EXCEEDED: Failed to sign the Databricks URL."),
+                    RuntimeError("[FILE_ALREADY_EXISTS] already exists"),
+                ],
+            )
+        ]
+    )
+    fake = FakeTime()
+    warehouse = Warehouse(connection, retry_delays_s=(10, 30), sleep=fake.sleep)
+    assert upload_files(warehouse, [path], tmp_path, "workspace") == (0, 1)
+
+
+def test_a_transient_error_that_persists_still_fails(tmp_path):
+    connection = FakeConnection([("SELECT", RuntimeError("TEMPORARILY_UNAVAILABLE: busy"))])
+    fake = FakeTime()
+    warehouse = Warehouse(connection, retry_delays_s=(10, 30), sleep=fake.sleep)
+    with pytest.raises(RuntimeError, match="TEMPORARILY_UNAVAILABLE"):
+        check_connection(warehouse)
+    assert fake.sleeps == [10, 30]
+
+
+def test_other_errors_are_not_retried(tmp_path):
+    connection = FakeConnection([("SELECT", RuntimeError("PERMISSION_DENIED"))])
+    fake = FakeTime()
+    with pytest.raises(RuntimeError, match="PERMISSION_DENIED"):
+        check_connection(Warehouse(connection, retry_delays_s=(10, 30), sleep=fake.sleep))
+    assert fake.sleeps == []
