@@ -92,7 +92,7 @@ def test_max_age_days_is_bounded(days):
 def test_pending_statement_reads_the_raw_table_and_skips_settled_markets():
     sql = pending_statement("workspace")
     assert "from workspace.raw.polymarket_markets" in sql
-    assert "where _endpoint = 'markets_by_id'" in sql
+    assert "where _endpoint in ('markets_by_id', 'markets_closed')" in sql
     assert "left anti join settled" in sql
 
 

@@ -36,12 +36,26 @@ models:
 
   - name: int_polymarket__market_resolutions
     description: >
-      One row per market refetched after it left the open snapshot, from its
-      latest refetch: when it closed and how it resolved. Uses the same "settled"
-      rule as the refetch step.
+      One row per closed market we know about, from its latest closed-state row:
+      the daily refetch of markets that left the open snapshot, or the one-time
+      backfill of markets that closed earlier (ADR 0005). When it closed and how
+      it resolved, with the same "settled" rule as the refetch step.
     columns:
       - name: market_id
         data_tests: [unique, not_null]
+      - name: resolution_source
+        description: markets_by_id (daily refetch) or markets_closed (backfill).
+        data_tests:
+          - not_null
+          - accepted_values:
+              arguments:
+                values: [markets_by_id, markets_closed]
+      - name: first_outcome_token_id
+        description: CLOB token of the first outcome, the key for its price history.
+        data_tests:
+          - not_null:
+              config:
+                severity: warn
       - name: resolution_type
         description: >
           decisive (one outcome paid 1, the rest 0), split (every outcome paid 0.5),

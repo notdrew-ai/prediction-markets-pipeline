@@ -97,7 +97,8 @@ refetched as (
         from_json(get_json_object(payload, '$.outcomePrices'), 'array<string>')
             as outcome_prices
     from {table}
-    where _endpoint = '{BY_ID_ENDPOINT}'
+    -- Refetched markets, and markets from the one-time closed-market backfill.
+    where _endpoint in ('{BY_ID_ENDPOINT}', 'markets_closed')
 ),
 
 -- Same rule as sources.polymarket.is_settled: closed, and either UMA says
