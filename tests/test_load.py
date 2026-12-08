@@ -149,6 +149,49 @@ def test_load_creates_objects_uploads_then_copies_into_each_raw_table(tmp_path):
     assert connection.executed[-1].startswith("COPY INTO workspace.raw.polymarket_price_history")
 
 
+def test_a_table_with_nothing_landed_yet_is_skipped(tmp_path):
+    land(tmp_path, "20261130T120000Z")  # markets only
+    copy_columns = ["num_affected_rows", "num_inserted_rows", "num_skipped_corrupt_files"]
+    connection = FakeConnection(
+        [
+            ("COPY INTO workspace.raw.polymarket_markets", (copy_columns, [["1", "1", "0"]])),
+            (
+                "COPY INTO workspace.raw.polymarket_price_history",
+                RuntimeError("[PATH_NOT_FOUND] Path does not exist: dbfs:/Volumes/x"),
+            ),
+        ]
+    )
+
+    result = load_raw_files(Warehouse(connection), tmp_path, "workspace")
+
+    assert result.rows_inserted_by_table == {
+        "polymarket_markets": 1,
+        "polymarket_price_history": 0,
+    }
+
+
+def test_a_missing_folder_is_an_error_when_this_load_had_files_for_it(tmp_path):
+    land_jsonl_gz(
+        [{"market_id": "1"}],
+        raw_dir=tmp_path,
+        source="polymarket",
+        endpoint="prices_history",
+        run_id="20261130T120000Z",
+        ingested_at=datetime(2026, 11, 30, 12, tzinfo=UTC),
+    )
+    connection = FakeConnection(
+        [
+            (
+                "COPY INTO workspace.raw.polymarket_price_history",
+                RuntimeError("[PATH_NOT_FOUND] Path does not exist: dbfs:/Volumes/x"),
+            ),
+        ]
+    )
+
+    with pytest.raises(RuntimeError, match="PATH_NOT_FOUND"):
+        load_raw_files(Warehouse(connection), tmp_path, "workspace")
+
+
 def test_each_raw_table_reads_only_its_own_files():
     markets, prices = RAW_TABLES
     assert "PATTERN = 'markets_*/ingest_date=*/run_id=*.jsonl.gz'" in copy_into_statement(

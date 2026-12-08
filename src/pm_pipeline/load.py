@@ -8,8 +8,9 @@ Every step is idempotent, so any part of the job can be rerun safely:
 1. Create the schema, volume and raw table if they don't exist yet.
 2. PUT each local .jsonl.gz file into the volume under the same relative path.
    Files are named by run_id; a file that is already there is skipped.
-3. COPY INTO the raw table. COPY INTO remembers which files it has loaded,
-   so running it twice never duplicates rows.
+3. COPY INTO each raw table. COPY INTO remembers which files it has loaded,
+   so running it twice never duplicates rows. A table whose folder doesn't
+   exist in the volume yet (nothing ever landed for it) is skipped.
 
 Files are read as plain text, one JSON line per row, and the payload stays a
 JSON string. The raw table's schema never changes when the API adds a field.
@@ -21,7 +22,7 @@ import logging
 import re
 import time
 from dataclasses import dataclass, field
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from typing import Any
 
 import httpx
@@ -58,6 +59,7 @@ RAW_TABLES = (
 IDENTIFIER_RE = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
 SAFE_PATH_RE = re.compile(r"[A-Za-z0-9_./=-]+")  # what our landing paths look like
 ALREADY_EXISTS_RE = re.compile(r"already.?exist", re.IGNORECASE)
+PATH_NOT_FOUND_RE = re.compile(r"\bPATH_NOT_FOUND\b")
 HOST_RE = re.compile(r"[a-z0-9-]+(\.[a-z0-9-]+)*\.(databricks\.com|azuredatabricks\.net)")
 HTTP_PATH_RE = re.compile(r"/sql/1\.0/warehouses/[0-9a-f]+")
 TOKEN_RE = re.compile(r"dapi[0-9a-f]{32}(-\d+)?")
@@ -369,6 +371,11 @@ class LoadResult:
     rows_inserted_by_table: dict[str, int | None] = field(default_factory=dict)
 
 
+def feeds(table: RawTable, path: Path, raw_dir: Path) -> bool:
+    """Whether a landed file belongs to this raw table (same rule as COPY INTO's PATTERN)."""
+    return PurePosixPath(path.relative_to(raw_dir).as_posix()).match(table.pattern)
+
+
 def load_raw_files(warehouse: Warehouse, raw_dir: Path, catalog: str) -> LoadResult:
     for statement in setup_statements(catalog):
         warehouse.query(statement)
@@ -376,7 +383,18 @@ def load_raw_files(warehouse: Warehouse, raw_dir: Path, catalog: str) -> LoadRes
     uploaded, skipped = upload_files(warehouse, files, raw_dir, catalog)
     inserted: dict[str, int | None] = {}
     for table in RAW_TABLES:
-        copy = warehouse.query(copy_into_statement(catalog, table))
+        try:
+            copy = warehouse.query(copy_into_statement(catalog, table))
+        except Exception as exc:  # the connector raises its own error types
+            # COPY INTO fails when the table's folder isn't in the volume yet. That is
+            # only fine if this load had nothing for the table either.
+            if not PATH_NOT_FOUND_RE.search(str(exc)) or any(
+                feeds(table, path, raw_dir) for path in files
+            ):
+                raise
+            log.info("Nothing landed for %s yet; skipped COPY INTO.", table.name)
+            inserted[table.name] = 0
+            continue
         inserted[table.name] = None
         if copy.rows and "num_inserted_rows" in copy.columns:
             inserted[table.name] = int(copy.rows[0][copy.columns.index("num_inserted_rows")])
