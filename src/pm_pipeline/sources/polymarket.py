@@ -125,6 +125,10 @@ def iter_markets_by_id(
                 )
             returned.add(market_id)
             yield market
+            if returned == wanted:
+                # Everything asked for is back. Stop here: a full page always carries
+                # a next cursor, and following it costs a request for an empty page.
+                break
         if missing is not None:
             missing.extend(sorted(int(market_id) for market_id in wanted - returned))
 

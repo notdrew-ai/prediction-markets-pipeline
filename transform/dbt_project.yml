@@ -10,6 +10,11 @@ macro-paths: ["macros"]
 target-path: target
 clean-targets: [target, dbt_packages]
 
+vars:
+  # Same cutoff as the daily ingest (repo variable VOLUME_MIN, ADR 0003). 2026-11-30
+  # also holds one unfiltered snapshot; filtering in the models keeps every day alike.
+  min_volume_usd: 1000
+
 # Layers (dbt names, with the Databricks "medallion" equivalent):
 #   raw (bronze)  -> staging (silver: typed, deduped, 1:1 with source)
 #   intermediate  -> business logic joins
