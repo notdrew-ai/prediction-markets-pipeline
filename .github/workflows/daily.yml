@@ -1,18 +1,28 @@
 name: Daily ingest
+# Sample runs get a different name, so the gate below never counts them as the day's run.
+run-name: ${{ inputs.max_pages && format('Daily ingest (sample, max_pages={0})', inputs.max_pages) || 'Daily ingest' }}
 
 on:
   schedule:
-    # 11:17 UTC daily. Off the top of the hour, when GitHub's scheduler is busiest.
+    # 11:17 UTC daily, off the top of the hour when GitHub's scheduler is busiest.
+    # GitHub can start scheduled runs hours late or drop them (it skipped 12-01 and
+    # ran 12-02 at 09:03), so 17:17 UTC is a backup. The gate job skips whichever
+    # fires after the day's full run has already succeeded.
     - cron: "17 11 * * *"
+    - cron: "17 17 * * *"
   workflow_dispatch:
     inputs:
       max_pages:
         description: "Optional page cap for a quick test run (blank = everything)"
         required: false
+      recover_run_id:
+        description: "Optional: also load the raw files saved by this earlier run (its run id)"
+        required: false
 
 permissions:
   contents: read
   issues: write # lets a failed scheduled run open an issue (that's the alert)
+  actions: read # lets a run fetch raw files saved by earlier failed runs
 
 concurrency:
   group: daily-ingest
@@ -25,15 +35,50 @@ defaults:
     shell: bash
 
 jobs:
-  ingest:
+  gate:
     # Scheduled runs stay off until the repo variable PIPELINE_ENABLED is "true".
     # Manual runs (workflow_dispatch) always work.
     if: github.event_name == 'workflow_dispatch' || vars.PIPELINE_ENABLED == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      actions: read # to look at today's earlier runs
+    outputs:
+      run: ${{ steps.check.outputs.run }}
+    steps:
+      - name: Skip a scheduled run if today's full run already succeeded
+        id: check
+        env:
+          GH_TOKEN: ${{ github.token }}
+          EVENT: ${{ github.event_name }}
+        run: |
+          if [ "$EVENT" != "schedule" ]; then
+            echo "run=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          today=$(date -u +%F)
+          # Successful full runs on main since 00:00 UTC. A failed run doesn't count,
+          # so the backup also retries a morning failure. If the lookup itself
+          # fails, run anyway: a second run in a day is harmless, a missing one isn't.
+          done_today=$(gh api \
+            "repos/$GITHUB_REPOSITORY/actions/workflows/daily.yml/runs?branch=main&status=success&created=%3E%3D$today&per_page=100" \
+            --jq '[.workflow_runs[] | select(.display_title == "Daily ingest")] | length') || done_today=0
+          if [ "$done_today" -gt 0 ]; then
+            echo "Today's full run already succeeded ($done_today since $today 00:00 UTC). Skipping."
+            echo "run=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "run=true" >> "$GITHUB_OUTPUT"
+          fi
+
+  ingest:
+    needs: gate
+    if: needs.gate.outputs.run == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 30
     env:
       # Inputs go through env vars, never straight into the shell script (injection-safe).
       MAX_PAGES: ${{ inputs.max_pages }}
+      RECOVER_RUN_ID: ${{ inputs.recover_run_id }}
       # Only markets with at least this much lifetime volume (USD). See ADR 0003.
       VOLUME_MIN: ${{ vars.VOLUME_MIN || '1000' }}
     steps:
@@ -70,12 +115,42 @@ jobs:
           DATABRICKS_TOKEN: ${{ secrets.DATABRICKS_TOKEN }}
         run: uv run --no-sync pm-pipeline check databricks
 
+      # Raw files are saved as an artifact even when a run fails (see the end of the
+      # job). Load those from failed runs of the last 7 days, so an outage after the
+      # API pull doesn't lose snapshots that can't be fetched again. Best effort:
+      # it never fails the run. COPY INTO skips anything already loaded.
+      - name: Recover raw files saved by recent failed runs
+        if: env.MAX_PAGES == '' && github.event.repository.private
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          since=$(date -u -d '7 days ago' +%F)
+          ids=$(gh api \
+            "repos/$GITHUB_REPOSITORY/actions/workflows/daily.yml/runs?branch=main&status=failure&created=%3E%3D$since&per_page=100" \
+            --jq '.workflow_runs[].id') || ids=""
+          if [[ "$RECOVER_RUN_ID" =~ ^[0-9]+$ ]]; then ids="$ids $RECOVER_RUN_ID"; fi
+          # Kept apart from data/raw so this run's own artifact doesn't copy them again.
+          for id in $ids; do
+            if gh run download "$id" --repo "$GITHUB_REPOSITORY" --name "raw-$id" --dir "data/recovered/$id"; then
+              echo "Recovered raw files from run $id:"
+              find "data/recovered/$id" -name '*.jsonl.gz' -printf '  %P\n'
+            else
+              echo "No saved raw files for run $id (none uploaded, or expired)."
+            fi
+          done
+
       - name: Load into Databricks (PUT into volume + COPY INTO)
         env:
           DATABRICKS_HOST: ${{ secrets.DATABRICKS_HOST }}
           DATABRICKS_HTTP_PATH: ${{ secrets.DATABRICKS_HTTP_PATH }}
           DATABRICKS_TOKEN: ${{ secrets.DATABRICKS_TOKEN }}
-        run: uv run --no-sync pm-pipeline load databricks | tee -a run-log.jsonl
+        run: |
+          uv run --no-sync pm-pipeline load databricks | tee -a run-log.jsonl
+          # Recovered files keep their original paths (ingest_date=…/run_id=…).
+          for dir in data/recovered/*/; do
+            [ -d "$dir" ] || continue
+            RAW_DIR="$dir" uv run --no-sync pm-pipeline load databricks | tee -a run-log.jsonl
+          done
 
       # Needs the open snapshot loaded first: the warehouse says which markets were
       # open before but aren't now. Skipped for samples (max_pages), where every
@@ -131,14 +206,16 @@ jobs:
           cat run-log.jsonl >> "$GITHUB_STEP_SUMMARY" 2>/dev/null || echo "(no runs logged)" >> "$GITHUB_STEP_SUMMARY"
           echo '```' >> "$GITHUB_STEP_SUMMARY"
 
-      - name: Keep raw files for 3 days (private repo only)
+      - name: Keep raw files for 7 days, even if the run failed (private repo only)
+        # Saved on failure too, so a later run can load them (the recovery step above).
         # Once the repo is public, raw data is never attached to runs (data terms).
-        if: github.event.repository.private
+        if: always() && github.event.repository.private
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: raw-${{ github.run_id }}
           path: data/raw/
-          retention-days: 3
+          retention-days: 7
+          if-no-files-found: ignore
 
       - name: Open an issue if the scheduled run failed
         if: failure() && github.event_name == 'schedule'

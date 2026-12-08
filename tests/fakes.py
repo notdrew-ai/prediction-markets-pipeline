@@ -20,6 +20,8 @@ class FakeCursor:
         self.connection.parameters.append(parameters)
         for prefix, outcome in self.connection.responses:
             if statement.startswith(prefix):
+                if isinstance(outcome, list):  # a sequence of outcomes; the last one repeats
+                    outcome = outcome.pop(0) if len(outcome) > 1 else outcome[0]
                 if isinstance(outcome, Exception):
                     raise outcome
                 columns, rows = outcome
