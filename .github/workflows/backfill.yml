@@ -1,0 +1,114 @@
+name: Backfill closed markets (one-time)
+
+# Loads markets that closed before the daily pipeline started (2026-11-30), so the
+# calibration analysis can use months of history, not weeks. The API can only
+# filter closed markets by their *scheduled* end (endDate), so this pull is a
+# superset: every closed market scheduled to end on or after end_date_min,
+# including some that closed earlier. The models go by closedTime. See ADR 0005.
+on:
+  workflow_dispatch:
+    inputs:
+      end_date_min:
+        description: "Earliest scheduled end date, YYYY-MM-DD"
+        required: true
+        type: string
+      volume_min:
+        description: "Minimum lifetime volume in USD (keep it equal to the daily cutoff)"
+        required: true
+        default: "1000"
+        type: string
+      max_pages:
+        description: "Optional page cap for a test run (blank = everything)"
+        required: false
+        type: string
+
+permissions:
+  contents: read
+
+# Same group as the daily job: both write the raw table and build prod, so they
+# never run at the same time.
+concurrency:
+  group: daily-ingest
+  cancel-in-progress: false
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  backfill:
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    env:
+      # Inputs go through env vars, never straight into the shell script.
+      END_DATE_MIN: ${{ inputs.end_date_min }}
+      VOLUME_MIN: ${{ inputs.volume_min }}
+      MAX_PAGES: ${{ inputs.max_pages }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
+
+      - name: Check the inputs
+        run: |
+          [[ "$END_DATE_MIN" =~ ^20[0-9]{2}-[01][0-9]-[0-3][0-9]$ ]] \
+            || { echo "end_date_min must look like 2025-12-01"; exit 1; }
+          [[ "$VOLUME_MIN" =~ ^[0-9]+([.][0-9]+)?$ ]] \
+            || { echo "volume_min must be a number"; exit 1; }
+          [[ -z "$MAX_PAGES" || "$MAX_PAGES" =~ ^[0-9]+$ ]] \
+            || { echo "max_pages must be a whole number"; exit 1; }
+
+      - name: Install ingestion dependencies only
+        run: uv sync --frozen --no-default-groups
+
+      - name: Ingest closed markets
+        run: |
+          uv run --no-sync pm-pipeline ingest polymarket-markets --closed \
+            --end-date-min "$END_DATE_MIN" --volume-min "$VOLUME_MIN" \
+            ${MAX_PAGES:+--max-pages "$MAX_PAGES"} | tee -a run-log.jsonl
+
+      - name: Profile the closed markets (fields, types, formats, date ranges)
+        run: uv run --no-sync pm-pipeline profile data/raw/polymarket/markets_closed
+
+      - name: Load into Databricks (PUT into volume + COPY INTO)
+        env:
+          DATABRICKS_HOST: ${{ secrets.DATABRICKS_HOST }}
+          DATABRICKS_HTTP_PATH: ${{ secrets.DATABRICKS_HTTP_PATH }}
+          DATABRICKS_TOKEN: ${{ secrets.DATABRICKS_TOKEN }}
+        run: uv run --no-sync pm-pipeline load databricks | tee -a run-log.jsonl
+
+      - name: Install dbt
+        run: uv sync --frozen --no-default-groups --group transform
+
+      - name: dbt build (models + tests)
+        env:
+          DATABRICKS_HOST: ${{ secrets.DATABRICKS_HOST }}
+          DATABRICKS_HTTP_PATH: ${{ secrets.DATABRICKS_HTTP_PATH }}
+          DATABRICKS_TOKEN: ${{ secrets.DATABRICKS_TOKEN }}
+          # main builds prod schemas; runs from any other branch build ci_* schemas.
+          DBT_TARGET: ${{ github.ref == 'refs/heads/main' && 'prod' || 'ci' }}
+        run: |
+          uv run --no-sync dbt build \
+            --project-dir transform --profiles-dir transform --target "$DBT_TARGET"
+
+      - name: Run summary
+        if: always()
+        run: |
+          {
+            echo "### Backfill (scheduled end ≥ $END_DATE_MIN, volume ≥ \$$VOLUME_MIN)"
+            echo '```json'
+            cat run-log.jsonl 2>/dev/null || echo "(no summary)"
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Keep raw files for 7 days, even if the run failed (private repo only)
+        # Once the repo is public, raw data is never attached to runs (data terms).
+        if: always() && github.event.repository.private
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: raw-backfill-${{ github.run_id }}
+          path: data/raw/
+          retention-days: 7
+          if-no-files-found: ignore

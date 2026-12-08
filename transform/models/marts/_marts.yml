@@ -3,11 +3,27 @@ version: 2
 models:
   - name: dim_markets
     description: >
-      One row per market that has been in the daily snapshot at the volume cutoff:
-      what it asks, its parent event, which days we saw it, and how it resolved.
+      One row per market we know about: every market in the daily snapshot at the
+      volume cutoff, plus closed markets from the one-time backfill (ADR 0005).
+      What it asks, its parent event, which days we saw it, and how it resolved.
     columns:
       - name: market_id
         data_tests: [unique, not_null]
+      - name: in_daily_snapshot
+        description: True if the market appeared in at least one daily snapshot.
+        data_tests: [not_null]
+      - name: snapshot_days
+        description: Days the market appeared in the daily snapshot (0 for backfill-only markets).
+      - name: first_outcome_token_id
+        description: CLOB token of the first outcome, the key for its price history.
+      - name: resolution_source
+        description: >
+          Where the resolution came from: markets_by_id (daily refetch) or
+          markets_closed (backfill). Null while unresolved and not refetched.
+        data_tests:
+          - accepted_values:
+              arguments:
+                values: [markets_by_id, markets_closed]
       - name: question
         data_tests: [not_null]
       - name: resolution_type

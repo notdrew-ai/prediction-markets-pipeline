@@ -45,6 +45,7 @@ make ci       # everything CI runs: lint, tests, dbt parse
 | Profile | Prints each field's coverage, type and format (dates masked as `9999-99-99…`) after every run | Schema drift shows up in the logs the day it happens |
 | Load | `PUT` each file into a Unity Catalog volume, then `COPY INTO` the raw table. The payload stays a JSON string | `COPY INTO` skips files it already loaded, so reruns never duplicate rows; API field changes can't break loading |
 | Refetch | Markets that dropped out of the open snapshot are fetched by id (100 per request) each day until their result is final ([ADR 0004](docs/decisions/0004-resolution-capture.md)) | Captures how each market resolved, which the calibration analysis needs. A missed day catches up the next |
+| Backfill | A one-time pull of markets that closed in the year before the pipeline started, through a separate manual workflow ([ADR 0005](docs/decisions/0005-closed-market-backfill.md)) | Calibration needs many resolved markets; the daily pipeline only sees the ones that close from now on |
 | Model | dbt staging → intermediate → marts (star schema) | Tested, versioned SQL |
 | Check | dbt tests + source freshness, failed runs open a GitHub issue | Bad data is caught before it reaches a chart |
 

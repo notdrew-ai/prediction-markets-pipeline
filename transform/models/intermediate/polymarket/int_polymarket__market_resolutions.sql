@@ -1,22 +1,24 @@
--- Grain: one row per market refetched after it left the open snapshot, from its
--- latest refetch. "Settled" is the same rule the daily refetch step uses to stop
--- asking (pm_pipeline.sources.polymarket.is_settled): closed, and either UMA says
--- resolved or every outcome price is exactly 0 or 1.
+-- Grain: one row per closed market we know about, from its latest closed-state
+-- row: the daily refetch of markets that left the open snapshot (markets_by_id)
+-- or the one-time backfill of markets that closed earlier (markets_closed,
+-- ADR 0005). "Settled" is the same rule the daily refetch step uses to stop
+-- asking (pm_pipeline.sources.polymarket.is_settled): closed, and either UMA
+-- says resolved or every outcome price is exactly 0 or 1.
 
 with
 
-refetches as (
+closed_rows as (
 
     select *
     from {{ ref('stg_polymarket__markets') }}
-    where _endpoint = 'markets_by_id'
+    where _endpoint in ('markets_by_id', 'markets_closed')
 
 ),
 
 latest as (
 
     select *
-    from refetches
+    from closed_rows
     qualify row_number() over (
         partition by market_id
         order by _ingested_at desc, _run_id desc
@@ -28,11 +30,21 @@ priced as (
 
     select
         market_id,
+        question,
+        market_slug,
+        event_id,
+        event_slug,
+        is_neg_risk,
+        ends_at,
+        volume_usd,
+        -- The first outcome's CLOB token: the key for its price history.
+        try_element_at(clob_token_ids, 1) as first_outcome_token_id,
         closed_at,
         uma_resolution_status,
         is_closed,
         outcomes,
         transform(outcome_prices_raw, price -> try_cast(price as double)) as final_prices,
+        _endpoint as resolution_source,
         _ingested_at as refetched_at
     from latest
 
@@ -73,6 +85,14 @@ classified as (
 
 select
     market_id,
+    question,
+    market_slug,
+    event_id,
+    event_slug,
+    is_neg_risk,
+    ends_at,
+    volume_usd,
+    first_outcome_token_id,
     closed_at,
     uma_resolution_status,
     is_settled,
@@ -90,5 +110,7 @@ select
     end as winning_outcome,
     outcomes,
     final_prices,
+    -- markets_by_id: caught by the daily refetch. markets_closed: from the backfill.
+    resolution_source,
     refetched_at
 from classified
