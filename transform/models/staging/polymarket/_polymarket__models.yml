@@ -51,9 +51,14 @@ models:
       - name: closed_at
         description: When the market actually closed. Only set on closed markets.
         data_tests:
-          - not_null:
+          # 104 of 1,168,426 closed markets in the 12-08 backfill had no closedTime at
+          # all (the API's gap). A format that fails to parse is caught separately,
+          # by tests/assert_every_close_time_parses.sql.
+          - not_null_proportion:
+              arguments:
+                at_least: 0.999
               config:
-                where: "is_closed" # catches a failed parse of the closedTime format
+                where: "is_closed"
       - name: is_closed
         data_tests: [not_null]
       - name: uma_resolution_status
