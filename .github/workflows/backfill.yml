@@ -40,6 +40,10 @@ defaults:
     shell: bash
 
 jobs:
+  # No raw-file artifact here, unlike the daily job: everything a backfill fetches
+  # can be fetched again, and one full backfill could fill the 500 MB of artifact
+  # storage GitHub Free includes, which the daily job needs for open snapshots
+  # (those can't be fetched again).
   backfill:
     runs-on: ubuntu-latest
     # Closed-market ingest + load + dbt (~20 min), the 75-minute price-history
@@ -144,13 +148,3 @@ jobs:
             cat run-log.jsonl 2>/dev/null || echo "(no summary)"
             echo '```'
           } >> "$GITHUB_STEP_SUMMARY"
-
-      - name: Keep raw files for 7 days, even if the run failed (private repo only)
-        # Once the repo is public, raw data is never attached to runs (data terms).
-        if: always() && github.event.repository.private
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: raw-backfill-${{ github.run_id }}
-          path: data/raw/
-          retention-days: 7
-          if-no-files-found: ignore
