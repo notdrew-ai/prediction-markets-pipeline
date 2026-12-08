@@ -13,7 +13,9 @@
 
 1. **Work list:** decisively resolved markets in `dim_markets` with a first-outcome token and no history row yet, newest close first. Capped per run: 100,000 in the daily job, 500,000 in the backfill. The rest waits for the next run.
 2. **Fetch:** 20 tokens per request (the documented cap), `interval = max`, `fidelity = 720` minutes. Finer fidelity returns nothing for resolved markets (reported by API users). The step fails loudly if the answer has an unexpected shape or includes tokens that weren't asked for.
-3. **Store:** one raw row per token per fetch, including tokens with no points, so nothing is asked for twice. The loader now feeds two raw tables from the same volume, each with its own file pattern.
+3. **Store:** one raw row per token per fetch, including tokens with no points. The loader now feeds two raw tables from the same volume, each with its own file pattern.
+   - An empty answer only counts as final once it was fetched at least 24 hours after the close. Right after a close the CLOB sometimes has nothing yet: of markets that traded for more than 2 days, 14 of 214 fetched within 2 hours of their close came back empty, against 0 of 6,528 fetched later (analysis `price_history_empty`, 12-08). Before the 24 hours are up, the market is asked again on the next run.
+   - Markets that opened and closed between two 12-hour points have no points at all. That's expected, and they have no forecast at calibration's horizons anyway.
 4. **Long runs:** the work list is fetched in parts of 2,000 markets, each landed as its own file (`run_id=<id>-part0001.jsonl.gz`). A run can have a time budget (20 minutes in the daily job, 75 in the backfill): once it's spent, no new part starts. The load step runs even if the fetch failed part-way. So a timeout or an API outage costs one part at most, and the next run picks up the rest.
 5. **Model:** `stg_polymarket__price_history` has one row per token per point (unique per token and time, prices between 0 and 1).
 

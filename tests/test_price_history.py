@@ -16,10 +16,15 @@ from pm_pipeline.config import Settings
 from pm_pipeline.http import HttpClient
 from pm_pipeline.landing import LandingResult
 from pm_pipeline.load import RAW_TABLES, Warehouse, feeds
-from pm_pipeline.price_history import fetch_in_parts, find_pending_tokens, pending_statement
+from pm_pipeline.price_history import (
+    EMPTY_IS_FINAL_AFTER_HOURS,
+    fetch_in_parts,
+    find_pending_tokens,
+    pending_statement,
+)
 from tests.fakes import FakeConnection
 
-PENDING = "\nwith fetched"  # prefix the fake warehouse answers on
+PENDING = "\nwith fetches as ("  # prefix the fake warehouse answers on
 OUTCOME_ASSET_ID = "21271000291843361249209065706097167029083067325856089903026951915683588703117"
 
 
@@ -27,9 +32,18 @@ def test_statement_reads_dim_markets_and_skips_markets_already_fetched():
     sql = pending_statement("workspace", "ci_marts", 500)
     assert "from workspace.ci_marts.dim_markets as dim_markets" in sql
     assert "from workspace.raw.polymarket_price_history" in sql
-    assert "left anti join fetched" in sql
+    assert "left anti join done" in sql
     assert "resolution_type = 'decisive'" in sql
     assert sql.rstrip().endswith("limit 500")
+
+
+def test_an_empty_answer_soon_after_the_close_is_asked_again():
+    sql = pending_statement("workspace", "marts", 500)
+    # done = has points, or was fetched at least a day after the close
+    assert "get_json_object(payload, '$.history[0]') is not null as has_points" in sql
+    assert "where fetches.has_points" in sql
+    assert f"closed_markets.closed_at + interval {EMPTY_IS_FINAL_AFTER_HOURS} hours" in sql
+    assert EMPTY_IS_FINAL_AFTER_HOURS == 24
 
 
 @pytest.mark.parametrize("schema", ["marts; drop table x", "ci-marts"])

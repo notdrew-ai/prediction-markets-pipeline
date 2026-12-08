@@ -3,10 +3,11 @@
 Calibration asks "what did the market say a day (or a week) before it closed?".
 Markets from the closed-market backfill have no daily snapshots, so that answer
 comes from the CLOB price history of each market's first outcome token. This
-picks decisively resolved markets from `dim_markets` that have no history row
-yet, newest close first, up to a cap per run. Every fetched token is stored,
-even one with no points, so nothing is asked for twice; a capped run leaves the
-rest for the next run.
+picks decisively resolved markets from `dim_markets` that have no history yet,
+newest close first, up to a cap per run. Every fetched token is stored, even one
+with no points. An empty answer is final once it was fetched a day or more after
+the close (before that the history may not be ready, so the market is asked
+again); a capped run leaves the rest for the next run.
 
 A big work list is fetched in parts, each landed as its own file, and a run
 can be given a time budget: once it is spent, no new part starts. What was
@@ -35,6 +36,14 @@ class PendingTokens:
     markets: list[tuple[str, str]]  # (market_id, first_outcome_token_id)
 
 
+# Right after a market closes, the CLOB sometimes has no history for it yet:
+# 14 of 214 long-running markets fetched within 2 hours of their close came back
+# empty, against 0 of 6,528 fetched later (analysis price_history_empty, 12-08).
+# So an empty answer only counts as final once it was fetched this long after
+# the close; before that, the market is asked again on a later run.
+EMPTY_IS_FINAL_AFTER_HOURS = 24
+
+
 def pending_statement(catalog: str, marts_schema: str, max_markets: int) -> str:
     if not 1 <= max_markets <= 500_000:
         raise ValueError("max_markets must be between 1 and 500,000")
@@ -42,19 +51,35 @@ def pending_statement(catalog: str, marts_schema: str, max_markets: int) -> str:
     dim_markets = f"{catalog}.{checked_identifier(marts_schema)}.dim_markets"
     fetched = f"{catalog}.{SCHEMA}.{PRICE_HISTORY_TABLE}"
     return f"""
-with fetched as (
-    select distinct get_json_object(payload, '$.market_id') as market_id
+with fetches as (
+    select
+        get_json_object(payload, '$.market_id') as market_id,
+        _ingested_at,
+        get_json_object(payload, '$.history[0]') is not null as has_points
     from {fetched}
+),
+
+done as (
+    select distinct fetches.market_id
+    from fetches
+    inner join {dim_markets} as closed_markets
+        on fetches.market_id = closed_markets.market_id
+    where fetches.has_points
+        or coalesce(
+            fetches._ingested_at
+            >= closed_markets.closed_at + interval {EMPTY_IS_FINAL_AFTER_HOURS} hours,
+            true
+        )
 )
 
 select dim_markets.market_id, dim_markets.first_outcome_token_id
 from {dim_markets} as dim_markets
-left anti join fetched on dim_markets.market_id = fetched.market_id
+left anti join done on dim_markets.market_id = done.market_id
 where dim_markets.resolution_type = 'decisive'
     and dim_markets.first_outcome_token_id is not null
 order by dim_markets.closed_at desc
 limit {int(max_markets)}
-"""  # noqa: S608 - identifiers are validated; the limit is an int
+"""  # noqa: S608 - identifiers are validated; the limit and window are ints
 
 
 def find_pending_tokens(
