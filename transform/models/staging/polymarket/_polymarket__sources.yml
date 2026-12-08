@@ -3,9 +3,9 @@ version: 2
 sources:
   - name: polymarket
     description: >
-      Raw Polymarket Gamma API markets, landed untouched by the Python ingester.
-      One row per market per ingestion run: the daily open-market snapshot, plus
-      the markets refetched by id after they left the open set.
+      Raw Polymarket data, landed untouched by the Python ingester: Gamma API
+      markets (the daily open snapshot, markets refetched by id after they left
+      it, and the closed-market backfill) and CLOB price history.
     database: "{{ env_var('DATABRICKS_CATALOG', 'workspace') }}"
     schema: raw
     config:
@@ -37,3 +37,21 @@ sources:
           - name: payload
             description: Untouched JSON for one market.
             data_tests: [not_null]
+      - name: price_history
+        identifier: polymarket_price_history
+        description: >
+          One row per outcome token per fetch: `payload` holds market_id, token_id,
+          fidelity_minutes and the token's whole price history from the CLOB.
+          Fetched only when markets resolve, so it has no freshness check.
+        config:
+          freshness: null
+        columns:
+          - name: _run_id
+            data_tests: [not_null]
+          - name: payload
+            data_tests: [not_null]
+          - name: _endpoint
+            data_tests:
+              - accepted_values:
+                  arguments:
+                    values: [prices_history]

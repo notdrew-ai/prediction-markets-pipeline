@@ -55,7 +55,11 @@ def retry_after_seconds(response: httpx.Response) -> float | None:
 
 
 class HttpClient:
-    """GET-only JSON client used by every source module."""
+    """JSON client used by every source module: paced, with retries on transient errors.
+
+    Reads only. POST is here because some read endpoints take their arguments in a
+    JSON body (e.g. the CLOB's batch price history); retrying them is safe.
+    """
 
     def __init__(
         self,
@@ -103,11 +107,25 @@ class HttpClient:
 
     def get_json(self, path: str, params: Mapping[str, Any] | None = None) -> Any:
         """GET `path` and return parsed JSON, retrying transient failures."""
+        return self._request_json("GET", path, params=params)
+
+    def post_json(self, path: str, body: Mapping[str, Any]) -> Any:
+        """POST a JSON body to a read-only endpoint and return parsed JSON."""
+        return self._request_json("POST", path, json=body)
+
+    def _request_json(
+        self,
+        method: str,
+        path: str,
+        *,
+        params: Mapping[str, Any] | None = None,
+        json: Mapping[str, Any] | None = None,
+    ) -> Any:
         for attempt in range(1, self._max_attempts + 1):
             self._pace()
             self.request_count += 1
             try:
-                response = self._client.get(path, params=params)
+                response = self._client.request(method, path, params=params, json=json)
             except httpx.TransportError as exc:
                 reason = f"{type(exc).__name__}: {exc}"
                 delay = backoff_delay(attempt)
@@ -121,10 +139,11 @@ class HttpClient:
                 delay = server_wait if server_wait is not None else backoff_delay(attempt)
 
             if attempt == self._max_attempts:
-                raise RetryError(f"GET {path} failed after {attempt} attempts ({reason})")
+                raise RetryError(f"{method} {path} failed after {attempt} attempts ({reason})")
             self.retry_count += 1
             log.warning(
-                "GET %s attempt %d/%d failed (%s); retrying in %.1fs",
+                "%s %s attempt %d/%d failed (%s); retrying in %.1fs",
+                method,
                 path,
                 attempt,
                 self._max_attempts,

@@ -63,3 +63,27 @@ models:
               arguments:
                 # Every value seen across 127,026 open + 200 closed markets on 2026-11-30.
                 values: [proposed, disputed, resolved]
+
+  - name: stg_polymarket__price_history
+    description: >
+      One row per outcome token per price point from the CLOB price history,
+      12 hours apart for resolved markets. The latest fetch of a token wins.
+    columns:
+      - name: price_point_id
+        description: Surrogate key, token_id + point time. Proves the grain.
+        data_tests: [unique, not_null]
+      - name: market_id
+        data_tests: [not_null]
+      - name: token_id
+        description: The CLOB token of the market's first outcome.
+        data_tests: [not_null]
+      - name: priced_at
+        data_tests: [not_null]
+      - name: price
+        description: The first outcome's price at that time, between 0 and 1.
+        data_tests:
+          - not_null
+          - in_range:
+              arguments:
+                min_value: 0
+                max_value: 1

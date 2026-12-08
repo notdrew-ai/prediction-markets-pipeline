@@ -1,0 +1,29 @@
+# ADR 0006: Forecasts come from CLOB price history, fetched once per resolved market
+
+- **Status:** Accepted (2026-12-08)
+- **Decision:** After a market resolves decisively, the pipeline fetches the whole price history of its first outcome token from the CLOB (`POST /batch-prices-history`, points every 12 hours) and stores it in a second raw table, `raw.polymarket_price_history`. Calibration reads forecasts from this history for every market, backfilled or not.
+
+## Context
+
+- Calibration asks what the market said some time before it closed (a day, a week) and compares that with what happened.
+- Markets from the backfill (ADR 0005) have no daily snapshots. Markets the pipeline did snapshot have one price per day, taken whenever the job ran.
+- The CLOB keeps each outcome token's price history after the market resolves, so one source can cover every market at the same horizons.
+
+## How it works
+
+1. **Work list:** decisively resolved markets in `dim_markets` with a first-outcome token and no history row yet, newest close first. Capped per run: 20,000 in the daily job, 500,000 in the backfill. The rest waits for the next run.
+2. **Fetch:** 20 tokens per request (the documented cap), `interval = max`, `fidelity = 720` minutes. Finer fidelity returns nothing for resolved markets (reported by API users). The step fails loudly if the answer has an unexpected shape or includes tokens that weren't asked for.
+3. **Store:** one raw row per token per fetch, including tokens with no points, so nothing is asked for twice. The loader now feeds two raw tables from the same volume, each with its own file pattern.
+4. **Model:** `stg_polymarket__price_history` has one row per token per point (unique per token and time, prices between 0 and 1).
+
+## Why this way
+
+- **One forecast source** for all markets, at fixed horizons, instead of mixing daily snapshot prices with history.
+- **Fetched once:** a resolved market's history doesn't change, so it never needs refreshing.
+- **Cheap:** about 20 markets per request; a normal day resolves 1,000–3,000 markets (50–150 requests).
+
+## Consequences
+
+- The forecast horizon is limited by the 12-hour spacing.
+- The daily snapshot prices stay useful for liquidity, spreads and a cross-check against the history.
+- If the CLOB ever drops history for old markets, those markets get an empty history row and fall out of calibration; the coverage analysis (`price_history_coverage`) shows how many.

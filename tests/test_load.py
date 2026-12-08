@@ -9,6 +9,7 @@ import pytest
 
 from pm_pipeline.landing import land_jsonl_gz
 from pm_pipeline.load import (
+    RAW_TABLES,
     Warehouse,
     WarehouseStartError,
     bare_host,
@@ -119,17 +120,43 @@ def test_upload_reraises_other_errors(tmp_path):
         upload_files(Warehouse(connection), [path], tmp_path, "workspace")
 
 
-def test_load_creates_objects_uploads_then_copies(tmp_path):
+def test_load_creates_objects_uploads_then_copies_into_each_raw_table(tmp_path):
     land(tmp_path, "20261130T120000Z")
     copy_columns = ["num_affected_rows", "num_inserted_rows", "num_skipped_corrupt_files"]
-    connection = FakeConnection([("COPY INTO", (copy_columns, [["1", "1", "0"]]))])
+    connection = FakeConnection(
+        [
+            ("COPY INTO workspace.raw.polymarket_markets", (copy_columns, [["1", "1", "0"]])),
+            ("COPY INTO workspace.raw.polymarket_price_history", (copy_columns, [["0", "0", "0"]])),
+        ]
+    )
 
     result = load_raw_files(Warehouse(connection), tmp_path, "workspace")
 
     assert (result.files_found, result.files_uploaded, result.rows_inserted) == (1, 1, 1)
+    assert result.rows_inserted_by_table == {
+        "polymarket_markets": 1,
+        "polymarket_price_history": 0,
+    }
     assert connection.executed[0] == "CREATE SCHEMA IF NOT EXISTS workspace.raw"
-    assert connection.executed[3].startswith("PUT ")
-    assert connection.executed[-1].startswith("COPY INTO workspace.raw.polymarket_markets")
+    assert connection.executed[2].startswith(
+        "CREATE TABLE IF NOT EXISTS workspace.raw.polymarket_markets"
+    )
+    assert connection.executed[3].startswith(
+        "CREATE TABLE IF NOT EXISTS workspace.raw.polymarket_price_history"
+    )
+    assert connection.executed[4].startswith("PUT ")
+    assert connection.executed[-2].startswith("COPY INTO workspace.raw.polymarket_markets")
+    assert connection.executed[-1].startswith("COPY INTO workspace.raw.polymarket_price_history")
+
+
+def test_each_raw_table_reads_only_its_own_files():
+    markets, prices = RAW_TABLES
+    assert "PATTERN = 'markets_*/ingest_date=*/run_id=*.jsonl.gz'" in copy_into_statement(
+        "workspace", markets
+    )
+    assert "PATTERN = 'prices_history/ingest_date=*/run_id=*.jsonl.gz'" in copy_into_statement(
+        "workspace", prices
+    )
 
 
 # --- Waking the warehouse and retrying "try again later" ------------------------
