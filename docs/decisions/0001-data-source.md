@@ -20,7 +20,7 @@ The project needs a public REST API with nested JSON, daily change, and a real a
 - Market-level data only. No wallet addresses or trader-level fields are stored, even though some Polymarket endpoints expose them. Profiling the live market listings (2026-11-30) found four account or wallet identifier fields (`submitted_by`, `createdBy`, `marketMakerAddress`, `resolvedBy`); the ingester drops them before anything is written.
 - Raw pulls stay out of Git (`.gitignore`, a 500 KB file-size hook). Only aggregates and small, hand-checked samples are published.
 - The project stays non-commercial and separate from any commercial product.
-- Requests are paced at about 4 per second, far below published limits.
+- Requests are paced: about 4 per second to the Gamma API, and at most 10 per second to the CLOB for price history (since 12-09; `/prices-history` allows 1,000 per 10 seconds). Both are far below the published limits.
 - Revisit if Kalshi grants written permission (cross-venue price comparison becomes possible) or if Polymarket's terms change.
 
 _Not legal advice; this records what the published terms say on the date checked._
