@@ -48,5 +48,5 @@ select
 from forecasts
 inner join prices_so_far on forecasts.market_id = prices_so_far.market_id
 group by forecasts.slug_prefix
+-- dbt show adds its own row limit, so there's none here.
 order by forecasts desc
-limit 12
