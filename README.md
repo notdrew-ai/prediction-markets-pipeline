@@ -25,7 +25,7 @@ flowchart LR
 
 ## Stack
 
-Python 3.12 · httpx · dbt Core · Databricks Free Edition (Unity Catalog, Delta) · GitHub Actions · uv · ruff · sqlfluff · pytest · pre-commit · gitleaks
+Python 3.12 · httpx · dbt Core · Databricks Free Edition (Unity Catalog, Delta) · GitHub Actions · uv · ruff · sqlfluff · pytest · pre-commit · gitleaks · GnuPG
 
 ## Run it
 
@@ -52,6 +52,7 @@ make ci       # everything CI runs: lint, tests, dbt parse
 | Price history | Once a market resolves, the whole price history of its first outcome is fetched from the CLOB, 20 markets per request ([ADR 0006](docs/decisions/0006-price-history.md)) | Gives every resolved market a forecast at fixed times before its close, backfilled or not |
 | Model | dbt staging → intermediate → marts (star schema) | Tested, versioned SQL |
 | Check | dbt tests + source freshness, failed runs open a GitHub issue | Bad data is caught before it reaches a chart |
+| Back up | Each run's raw files are encrypted (GnuPG, AES-256) and kept for 7 days; a later run loads the backups of failed runs ([ADR 0008](docs/decisions/0008-encrypted-raw-backups.md)) | An outage can't lose snapshots that can't be fetched again, and the raw data stays private even in a public repo |
 
 ## Data model and lineage
 
@@ -59,7 +60,7 @@ Star schema: `dim_markets` (one row per market) with two facts, `fct_market_days
 
 ## Tests and data quality
 
-- **Unit tests:** retry/backoff policy, keyset pagination, landing (layout, reruns, no partial files on failure), loader statements, lookups by id, which markets get refetched and when a result counts as final. No network.
+- **Unit tests:** retry/backoff policy, keyset pagination, landing (layout, reruns, no partial files on failure), loader statements, lookups by id, which markets get refetched and when a result counts as final, encrypted backups (round trip, wrong passphrase, a changed file, unsafe paths). No network.
 - **dbt tests:** every model's grain (`unique` + `not_null` on its key), required fields, accepted values, relationships (every fact row has its market), source freshness, at-least-99.9%-filled tests for fields the API sometimes leaves out, and singular tests (every close time parses; every forecast sits inside its horizon).
 - **CI on every PR:** ruff, sqlfluff, YAML checks, full-history secret scan, pytest, `dbt parse`.
 
@@ -106,7 +107,7 @@ _Measured on 2026-12-09 on the production models, after the price-history backfi
 
 ## Data source and terms
 
-- Source: Polymarket's public, read-only APIs, used for personal, non-commercial analysis. Only aggregates and small samples are published; raw pulls are never committed; no wallet-level or trader-level data is stored. See [ADR 0001](docs/decisions/0001-data-source.md).
+- Source: Polymarket's public, read-only APIs, used for personal, non-commercial analysis. Only aggregates and small samples are published; raw pulls are never committed, and the daily job's 7-day backups of them are encrypted; no wallet-level or trader-level data is stored. See [ADR 0001](docs/decisions/0001-data-source.md).
 - Not affiliated with or endorsed by Polymarket. Nothing here is trading advice.
 
 ## How I built this

@@ -8,6 +8,8 @@
     pm-pipeline profile data/raw                           # fields, types, formats
     pm-pipeline check databricks                           # connection test
     pm-pipeline load databricks                            # PUT into volume + COPY INTO
+    pm-pipeline backup seal --out backup/raw.tar.gpg       # encrypt data/raw (ADR 0008)
+    pm-pipeline backup open --bundle F --dest DIR          # decrypt and unpack a backup
 
 Logs go to stderr. One JSON summary line goes to stdout, so the scheduler can
 keep a run log (pages, records, retries, duration). README metrics come from
@@ -19,6 +21,7 @@ from __future__ import annotations
 import argparse
 import json
 import logging
+import os
 import sys
 import time
 from collections.abc import Iterable, Iterator
@@ -28,6 +31,7 @@ from typing import Any
 
 import httpx
 
+from pm_pipeline.backup import PASSPHRASE_ENV, BackupError, SealResult, open_backup, seal
 from pm_pipeline.config import Settings
 from pm_pipeline.http import HttpClient
 from pm_pipeline.landing import LandingResult, land_jsonl_gz, new_run_id
@@ -128,6 +132,18 @@ def build_parser() -> argparse.ArgumentParser:
     targets.add_parser(
         "databricks", help="PUT files into a Unity Catalog volume, then COPY INTO the raw table"
     )
+
+    backup = commands.add_parser(
+        "backup",
+        help="Encrypt or decrypt a backup of the raw files (passphrase from "
+        "RAW_BACKUP_PASSPHRASE; ADR 0008)",
+    )
+    actions = backup.add_subparsers(dest="action", required=True)
+    seal_cmd = actions.add_parser("seal", help="Pack and encrypt everything under RAW_DIR")
+    seal_cmd.add_argument("--out", type=Path, required=True, help="Where to write the sealed file")
+    open_cmd = actions.add_parser("open", help="Decrypt a sealed file and unpack it")
+    open_cmd.add_argument("--bundle", type=Path, required=True, help="The sealed file")
+    open_cmd.add_argument("--dest", type=Path, required=True, help="Folder to unpack into")
     return parser
 
 
@@ -419,6 +435,18 @@ def ingest_polymarket_price_history(args: argparse.Namespace, settings: Settings
         }
 
 
+def seal_summary(result: SealResult | None) -> dict[str, Any]:
+    if result is None:
+        return {"backup": "seal", "files": 0, "path": None}
+    return {
+        "backup": "seal",
+        "files": result.files,
+        "bytes_in": result.bytes_in,
+        "bytes_out": result.bytes_out,
+        "path": str(result.path),
+    }
+
+
 def main(argv: list[str] | None = None) -> int:
     settings = Settings.from_env()
     logging.basicConfig(
@@ -460,6 +488,26 @@ def main(argv: list[str] | None = None) -> int:
     if args.command == "load" and args.target == "databricks":
         summary = load_databricks(settings)
         log.info("Loaded %s new rows", summary["rows_inserted"])
+        print(json.dumps(summary))
+        return 0
+    if args.command == "backup":
+        # Read here, not in Settings, so the passphrase can't end up in a printed repr.
+        passphrase = os.environ.get(PASSPHRASE_ENV, "")
+        if not passphrase:
+            parser.error(f"{PASSPHRASE_ENV} is not set")
+        try:
+            summary = (
+                seal_summary(seal(settings.raw_dir, args.out, passphrase))
+                if args.action == "seal"
+                else {
+                    "backup": "open",
+                    "files": len(open_backup(args.bundle, args.dest, passphrase)),
+                    "dest": str(args.dest),
+                }
+            )
+        except BackupError as exc:
+            log.error("%s", exc)
+            return 1
         print(json.dumps(summary))
         return 0
     parser.error("unknown command")
