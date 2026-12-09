@@ -104,6 +104,7 @@ _Measured on 2026-12-09 on the production models, after the price-history backfi
 
 - Raw payloads are kept as JSON strings, so an upstream field change can't break loading. Cost: parsing happens in SQL.
 - Databricks Free Edition: real lakehouse tooling at $0, but no SLA and a fair-use compute quota. See [ADR 0002](docs/decisions/0002-warehouse.md).
+- GitHub turns off scheduled workflows in a public repo after 60 days without activity. A twice-monthly job re-enables them through the API, which restarts the count, instead of making dummy commits.
 
 ## Data source and terms
 

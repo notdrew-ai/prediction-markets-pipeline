@@ -1,0 +1,38 @@
+name: Keep schedules alive
+
+# GitHub turns off scheduled workflows in a public repo after 60 days without
+# repository activity, and a job that silently stops running is the worst kind
+# of failure. Re-enabling a workflow through the API restarts that 60-day count,
+# so this re-enables every scheduled workflow, itself included, twice a month.
+# No dummy commits.
+on:
+  schedule:
+    - cron: "23 9 1,15 * *" # the 1st and 15th, 09:23 UTC
+  workflow_dispatch:
+  # A PR that changes this workflow runs it once, so the change is tested.
+  pull_request:
+    paths:
+      - .github/workflows/keepalive.yml
+
+permissions:
+  actions: write # enable workflows; nothing else
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  keepalive:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Re-enable the scheduled workflows
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          for workflow in keepalive.yml daily.yml docs.yml; do
+            gh api -X PUT "repos/$GITHUB_REPOSITORY/actions/workflows/$workflow/enable"
+            state=$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/$workflow" --jq .state)
+            echo "$workflow: $state" | tee -a "$GITHUB_STEP_SUMMARY"
+            [ "$state" = "active" ]
+          done
