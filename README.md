@@ -2,7 +2,7 @@
 
 **Are prediction markets well calibrated?** When markets price an outcome at 70%, does it happen about 70% of the time? This repo is the data platform that answers it: a daily ELT pipeline that lands public Polymarket market data, models it with dbt on Databricks, and tests it before anyone looks at a chart.
 
-> **Status: week 2.** The pipeline runs daily end to end (API → Databricks → dbt tests), with a year of resolved markets backfilled and the first calibration results below. Every number in this README is measured from this repo's own runs, never estimated.
+> **Status: week 2.** The pipeline runs daily end to end (API → Databricks → dbt tests), with a year of resolved markets backfilled and the first calibration results below. Every number in this README is measured from this repo's own runs, never estimated. Built with an AI coding assistant ([how I used it](#how-i-built-this)).
 
 ## Architecture
 
@@ -111,7 +111,12 @@ _Measured on 2026-12-09 on the production models, after the price-history backfi
 
 ## How I built this
 
-_Written as the project ships: AI-assisted pair programming, and what I verified myself._
+I ran this project, with Claude (Anthropic's AI assistant) writing most of the code and docs. Nothing shipped without my approval, and I can walk you through any part of it.
+
+- **Rules I set.** Public data only. Check each source's terms before using it: Kalshi's didn't allow this use, so it's out ([ADR 0001](docs/decisions/0001-data-source.md)). No secrets in Git, backed by a full-history secret scan on [every pull request](https://github.com/notdrew-ai/prediction-markets-pipeline/pulls?q=is%3Apr+is%3Amerged).
+- **Checked before it ships.** Every code change goes through a pull request and passes lint, unit tests and a dbt compile check before I merge it. Every daily run checks that the source data is fresh, then runs the dbt data tests. Manual runs against production need my OK.
+- **One miss, one fix.** Early on, I merged the Databricks loader without a live run, and its first real run failed ([the fix](https://github.com/notdrew-ai/prediction-markets-pipeline/pull/4)). Since then, every pipeline change has run end to end on real data before I merged it.
+- **Decisions in writing.** The main design choices and their tradeoffs are in [docs/decisions](docs/decisions/).
 
 ## License
 
