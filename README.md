@@ -56,7 +56,7 @@ make ci       # everything CI runs: lint, tests, dbt parse
 
 ## Data model and lineage
 
-Star schema: `dim_markets` (one row per market) with two facts, `fct_market_days` (one row per market per daily snapshot) and `fct_forecasts` (one row per resolved market per horizon). Every model and mart column is documented, and the descriptions are also written into Unity Catalog. The `dbt docs` workflow builds the docs site (descriptions, tests, lineage graph) as one HTML file; it goes on GitHub Pages when the repo is public.
+Star schema: `dim_markets` (one row per market) with two facts, `fct_market_days` (one row per market per daily snapshot) and `fct_forecasts` (one row per resolved market per horizon). Every model and mart column is documented, and the descriptions are also written into Unity Catalog. **Docs site: [notdrew-ai.github.io/prediction-markets-pipeline](https://notdrew-ai.github.io/prediction-markets-pipeline/)** (descriptions, tests, lineage graph), rebuilt from the production models whenever they change and weekly. The build fails if any connection setting would end up in the page.
 
 ## Tests and data quality
 

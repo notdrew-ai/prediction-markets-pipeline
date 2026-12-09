@@ -1,20 +1,28 @@
 name: dbt docs
 
 # Builds the dbt docs site (every model's and column's description, its tests and
-# the lineage graph) as one self-contained HTML file. While the repo is private
-# the file is kept as a run artifact for 7 days: download it and open it in a
-# browser. Once the repo is public it can be published on GitHub Pages.
+# the lineage graph) as one self-contained HTML file and publishes it on GitHub
+# Pages: https://notdrew-ai.github.io/prediction-markets-pipeline/
 on:
+  # Rebuild when the models or their docs change on main, and weekly so the
+  # catalog's row counts stay current.
+  push:
+    branches: [main]
+    paths:
+      - transform/**
+      - .github/workflows/docs.yml
+  schedule:
+    - cron: "41 12 * * 1" # Mondays 12:41 UTC, after the daily run's usual slot
   workflow_dispatch:
     inputs:
       target:
-        description: "prod, or ci for the models a branch run built"
+        description: "prod (published), or ci for the models a branch run built (not published)"
         required: true
         default: prod
         type: choice
         options: [prod, ci]
   # A PR that changes this workflow builds the docs from the ci_* models, so the
-  # change is tested before it merges (a manual trigger only works from main).
+  # change is tested before it merges. Only main publishes.
   pull_request:
     paths:
       - .github/workflows/docs.yml
@@ -22,16 +30,21 @@ on:
 permissions:
   contents: read
 
+# One publish at a time; a new one waits rather than cancelling one in flight.
+concurrency:
+  group: pages-${{ github.ref }}
+  cancel-in-progress: false
+
 defaults:
   run:
     shell: bash
 
 jobs:
-  docs:
+  build:
     runs-on: ubuntu-latest
     timeout-minutes: 15
     env:
-      DBT_TARGET: ${{ inputs.target || 'ci' }}
+      DBT_TARGET: ${{ github.event_name == 'pull_request' && 'ci' || inputs.target || 'prod' }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -54,10 +67,56 @@ jobs:
           size=$(du -h transform/target/static_index.html | cut -f1)
           echo "Docs site built: static_index.html ($size), target $DBT_TARGET" | tee -a "$GITHUB_STEP_SUMMARY"
 
-      - name: Keep the site for 7 days
+      # The site is public, so prove it carries none of the connection settings
+      # (the host with or without https://, the SQL path, the token).
+      - name: Check the site holds no connection settings
+        env:
+          DATABRICKS_HOST: ${{ secrets.DATABRICKS_HOST }}
+          DATABRICKS_HTTP_PATH: ${{ secrets.DATABRICKS_HTTP_PATH }}
+          DATABRICKS_TOKEN: ${{ secrets.DATABRICKS_TOKEN }}
+        run: |
+          host="${DATABRICKS_HOST#https://}"
+          host="${host%%/*}"
+          checked=0
+          for value in "$DATABRICKS_HOST" "$host" "$DATABRICKS_HTTP_PATH" "$DATABRICKS_TOKEN"; do
+            [ -n "$value" ] || continue
+            checked=$((checked + 1))
+            if grep -qF -- "$value" transform/target/static_index.html; then
+              echo "::error::The docs site contains a Databricks connection setting. Not publishing it."
+              exit 1
+            fi
+          done
+          echo "Checked $checked settings: none appear in the site."
+          mkdir -p site
+          cp transform/target/static_index.html site/index.html
+
+      - name: Keep a branch build for 7 days (to look at before merging)
+        if: env.DBT_TARGET == 'ci'
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: dbt-docs-${{ env.DBT_TARGET }}
-          path: transform/target/static_index.html
+          name: dbt-docs-ci
+          path: site/index.html
           retention-days: 7
           if-no-files-found: error
+
+      - name: Package the site for GitHub Pages
+        if: github.ref == 'refs/heads/main' && env.DBT_TARGET == 'prod'
+        uses: actions/upload-pages-artifact@fc324d3547104276b827a68afc52ff2a11cc49c9 # v5.0.0
+        with:
+          path: site
+
+  publish:
+    needs: build
+    if: github.ref == 'refs/heads/main' && (github.event_name != 'workflow_dispatch' || inputs.target == 'prod')
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      pages: write # publish the site
+      id-token: write # prove to Pages that this run is the repo's own
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - name: Publish to GitHub Pages
+        id: deployment
+        uses: actions/deploy-pages@368f82528645a54fb793d4d04e342629a3f51346 # v5.0.1
