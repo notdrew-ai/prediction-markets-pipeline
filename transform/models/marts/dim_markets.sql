@@ -53,6 +53,11 @@ select
     coalesce(latest_day.event_slug, resolutions.event_slug) as event_slug,
     coalesce(latest_day.is_neg_risk, resolutions.is_neg_risk) as is_neg_risk,
     coalesce(latest_day.outcomes, resolutions.outcomes) as outcomes,
+    -- Yes/No questions vs everything else (team vs team, over/under, ...): the
+    -- first outcome means "Yes" in one and an arbitrary side in the other.
+    coalesce(
+        coalesce(latest_day.outcomes, resolutions.outcomes) = array('Yes', 'No'), false
+    ) as is_yes_no,
     coalesce(latest_day.starts_at, resolutions.starts_at) as starts_at,
     coalesce(latest_day.ends_at, resolutions.ends_at) as ends_at,
     resolutions.first_outcome_token_id,
