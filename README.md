@@ -65,37 +65,37 @@ Star schema: `dim_markets` (one row per market) with two facts, `fct_market_days
 
 ## Results
 
-_Measured on 2026-12-09 from all the data loaded so far. Every table comes from a saved analysis (name in brackets), and the Explore workflow reruns it. Method and limits: [ADR 0007](docs/decisions/0007-scoring-forecasts.md)._
+_Measured on 2026-12-09 on the production models, after the price-history backfill finished. Every table comes from a saved analysis (name in brackets), and the Explore workflow reruns it. Method and limits: [ADR 0007](docs/decisions/0007-scoring-forecasts.md)._
 
-**The data.** 1,163,328 markets resolved with a clear winner. That's every closed market with a scheduled end since 2025-12-01 and at least $1,000 traded, plus what the daily job has captured since. Of those, 679,347 have their price history so far; the rest are fetched a little each day. That gives 506,669 forecasts taken 24 hours before the close and 217,484 taken 7 days before. A market only gets a 7-day forecast if it was trading by then. [`forecast_coverage`]
+**The data.** 1,164,044 markets resolved with a clear winner. That's every closed market with a scheduled end since 2025-12-01 and at least $1,000 traded, plus what the daily job has captured since. Of those, 809,071 have a price history; markets open for less than a day are skipped, since they can't have a forecast at either horizon. That gives 596,319 forecasts taken 24 hours before the close and 251,872 taken 7 days before. A market only gets a 7-day forecast if it was trading by then. [`forecast_coverage`]
 
-**A day before the close, prices are well calibrated.** In every 10-point bucket, the share of first outcomes that won is within 2.3 points of the average price. [`calibration_buckets`]
+**A day before the close, prices are well calibrated.** In every 10-point bucket, the share of first outcomes that won is within 2.1 points of the average price. [`calibration_buckets`]
 
 | Priced | Forecasts | Average price | Won |
 |---|---:|---:|---:|
-| 0–10% | 160,730 | 2.7% | 3.2% |
-| 10–20% | 47,980 | 14.5% | 16.4% |
-| 20–30% | 51,899 | 25.0% | 26.1% |
-| 30–40% | 47,278 | 34.7% | 35.4% |
-| 40–50% | 55,480 | 45.3% | 43.3% |
-| 50–60% | 73,021 | 52.4% | 53.0% |
-| 60–70% | 23,402 | 64.5% | 64.0% |
-| 70–80% | 18,152 | 74.5% | 72.2% |
-| 80–90% | 11,376 | 84.4% | 82.5% |
-| 90–100% | 17,351 | 96.0% | 95.3% |
+| 0–10% | 185,769 | 2.6% | 2.9% |
+| 10–20% | 53,367 | 14.6% | 16.1% |
+| 20–30% | 58,955 | 25.0% | 26.0% |
+| 30–40% | 53,888 | 34.7% | 35.3% |
+| 40–50% | 64,255 | 45.3% | 43.4% |
+| 50–60% | 96,781 | 52.2% | 52.5% |
+| 60–70% | 27,310 | 64.5% | 64.1% |
+| 70–80% | 21,294 | 74.5% | 72.5% |
+| 80–90% | 13,283 | 84.4% | 83.1% |
+| 90–100% | 21,417 | 96.3% | 95.8% |
 
 **Brier scores.** Lower is better; always saying 50% scores 0.25. The baseline gives every market the same forecast: the share of first outcomes that won. Skill is how much of the baseline's error the market removes. [`calibration_summary`]
 
 | Horizon | Markets | Forecasts | Brier | Baseline | Skill |
 |---|---|---:|---:|---:|---:|
-| 24 hours | all | 506,669 | 0.149 | 0.216 | 0.312 |
-| 24 hours | Yes/No questions | 288,724 | 0.105 | 0.174 | 0.398 |
-| 24 hours | other (teams, over/under, …) | 217,945 | 0.207 | 0.246 | 0.160 |
-| 7 days | all | 217,484 | 0.176 | 0.217 | 0.190 |
-| 7 days | Yes/No questions | 119,425 | 0.141 | 0.186 | 0.242 |
-| 7 days | other | 98,059 | 0.218 | 0.241 | 0.095 |
+| 24 hours | all | 596,319 | 0.149 | 0.218 | 0.316 |
+| 24 hours | Yes/No questions | 337,113 | 0.103 | 0.176 | 0.416 |
+| 24 hours | other (teams, over/under, …) | 259,206 | 0.209 | 0.247 | 0.151 |
+| 7 days | all | 251,872 | 0.173 | 0.216 | 0.200 |
+| 7 days | Yes/No questions | 145,068 | 0.139 | 0.186 | 0.251 |
+| 7 days | other | 106,804 | 0.219 | 0.242 | 0.096 |
 
-**A week out, one bucket is far off.** First outcomes priced 40–50% won only 30.1% of the time (49,610 forecasts). Every other bucket, at either horizon, is within 6.2 points. These are mostly soccer "will this team win?" markets (slug prefixes such as `ucl`, `uel`, `epl`, `lal`, `mls`). Priced around 47%, they won 18–34% of the time. Their prices had moved before the forecast, so they aren't untouched starting values. Why they sit so high a week out is still an open question. [`week_ahead_40_50`]
+**A week out, one bucket is far off.** First outcomes priced 40–50% won only 30.7% of the time (55,276 forecasts). Every other bucket, at either horizon, is within 6.0 points. These are mostly soccer "will this team win?" markets (slug prefixes such as `ucl`, `uel`, `epl`, `lal`, `mls`). Priced around 47%, they won 18–35% of the time, while two-outcome games in the same bucket (NFL, NHL, college football) won 43–44%. Their prices had moved before the forecast, so they aren't untouched starting values. Why they sit so high a week out is still an open question. [`week_ahead_40_50`]
 
 **Read these with the limits in mind.** A market closes when its result is known, which can be long before its scheduled end, and that flatters the 24-hour horizon. Each market is scored on its first listed outcome only. Markets that traded less than $1,000 aren't included.
 
