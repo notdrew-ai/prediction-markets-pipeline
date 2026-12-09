@@ -7,7 +7,7 @@
 
 select
     table_name,
-    count(*) as columns,
+    count(*) as all_columns,
     count(comment) as with_comment
 from {{ marts.database }}.information_schema.columns
 where table_schema = '{{ marts.schema }}'
