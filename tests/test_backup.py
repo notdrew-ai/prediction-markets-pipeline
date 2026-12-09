@@ -16,7 +16,7 @@ from pm_pipeline.cli import main
 
 pytestmark = pytest.mark.skipif(shutil.which("gpg") is None, reason="gpg is not installed")
 
-PASSPHRASE = "test passphrase, not a real one"
+PASSPHRASE = "test passphrase, not a real one"  # noqa: S105 - a test value
 
 
 @pytest.fixture(autouse=True)
@@ -31,8 +31,8 @@ def gnupg_home(tmp_path_factory, monkeypatch):
 def raw_dir(tmp_path) -> Path:
     raw = tmp_path / "raw"
     files = {
-        "polymarket/markets_open/ingest_date=2026-12-09/run_id=20261209T111700Z.jsonl.gz": b"open",
-        "polymarket/markets_by_id/ingest_date=2026-12-09/run_id=20261209T112000Z.jsonl.gz": b"by id",
+        "polymarket/markets_open/ingest_date=2026-12-09/run_id=A.jsonl.gz": b"open",
+        "polymarket/markets_by_id/ingest_date=2026-12-09/run_id=B.jsonl.gz": b"by id",
     }
     for rel, data in files.items():
         path = raw / rel

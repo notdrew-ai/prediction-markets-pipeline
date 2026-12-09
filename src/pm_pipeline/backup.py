@@ -15,13 +15,14 @@ decrypt a file that was damaged or changed.
 from __future__ import annotations
 
 import os
+import shutil
 import subprocess
 import tarfile
 import tempfile
 from dataclasses import dataclass
 from pathlib import Path
 
-PASSPHRASE_ENV = "RAW_BACKUP_PASSPHRASE"
+PASSPHRASE_ENV = "RAW_BACKUP_PASSPHRASE"  # noqa: S105 - the variable's name, not its value
 
 
 class BackupError(RuntimeError):
@@ -101,6 +102,9 @@ def _require(passphrase: str) -> None:
 
 
 def _gpg(args: list[str], passphrase: str) -> None:
+    gpg = shutil.which("gpg")
+    if gpg is None:
+        raise BackupError("gpg is not installed")
     # The passphrase goes in through a pipe, never on the command line, where other
     # processes and logs could see it. No caching, so every call needs the passphrase.
     read_fd, write_fd = os.pipe()
@@ -109,9 +113,9 @@ def _gpg(args: list[str], passphrase: str) -> None:
     finally:
         os.close(write_fd)
     try:
-        result = subprocess.run(
+        result = subprocess.run(  # noqa: S603 - a fixed argument list, no shell
             [
-                "gpg",
+                gpg,
                 "--batch",
                 "--yes",
                 "--quiet",
@@ -128,8 +132,6 @@ def _gpg(args: list[str], passphrase: str) -> None:
             text=True,
             check=False,
         )
-    except FileNotFoundError as exc:
-        raise BackupError("gpg is not installed") from exc
     finally:
         os.close(read_fd)
     if result.returncode != 0:
