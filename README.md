@@ -8,16 +8,19 @@
 
 ```mermaid
 flowchart LR
-    API["Polymarket Gamma API<br/>(public, read-only)"] -->|"Python ingester<br/>retries + backoff"| RAW[("Raw JSONL.gz<br/>one file per run")]
-    RAW -->|"PUT + COPY INTO"| BRONZE[("Databricks<br/>raw table")]
+    GAMMA["Polymarket Gamma API<br/>(markets, public)"] -->|"Python ingester<br/>paced, retries + backoff"| RAW[("Raw JSONL.gz<br/>one file per run")]
+    CLOB["Polymarket CLOB API<br/>(price history, public)"] -->|"batch requests,<br/>4 at a time"| RAW
+    RAW -->|"PUT + COPY INTO"| BRONZE[("Databricks<br/>raw tables")]
     BRONZE -.->|"ids of markets that<br/>left the open set"| REFETCH["Refetch by id<br/>(captures resolutions)"]
     REFETCH --> RAW
     BRONZE --> STG["dbt staging<br/>typed, deduped"]
     STG --> INT["dbt intermediate"]
-    INT --> MARTS["dbt marts<br/>star schema"]
+    INT --> MARTS["dbt marts (star schema)<br/>dim_markets, fct_market_days,<br/>fct_forecasts"]
+    MARTS -.->|"resolved markets<br/>without history"| CLOB
+    MARTS --> RESULTS["Calibration and Brier score<br/>(saved analyses)"]
     MARTS --> BI["Power BI + paginated report<br/>(Project 2)"]
     MARTS --> DOCS["Generated docs<br/>(Project 3)"]
-    GHA["GitHub Actions<br/>daily cron + CI"] -.->|orchestrates| API
+    GHA["GitHub Actions<br/>daily job, backfill, CI"] -.->|orchestrates| GAMMA
 ```
 
 ## Stack
@@ -52,7 +55,7 @@ make ci       # everything CI runs: lint, tests, dbt parse
 
 ## Data model and lineage
 
-Star schema: `dim_markets` (one row per market) with two facts, `fct_market_days` (one row per market per daily snapshot) and `fct_forecasts` (one row per resolved market per horizon). _A published dbt docs site with the lineage graph is next._
+Star schema: `dim_markets` (one row per market) with two facts, `fct_market_days` (one row per market per daily snapshot) and `fct_forecasts` (one row per resolved market per horizon). Every model and mart column is documented, and the descriptions are also written into Unity Catalog. The `dbt docs` workflow builds the docs site (descriptions, tests, lineage graph) as one HTML file; it goes on GitHub Pages when the repo is public.
 
 ## Tests and data quality
 

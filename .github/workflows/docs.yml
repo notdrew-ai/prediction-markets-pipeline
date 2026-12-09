@@ -1,0 +1,63 @@
+name: dbt docs
+
+# Builds the dbt docs site (every model's and column's description, its tests and
+# the lineage graph) as one self-contained HTML file. While the repo is private
+# the file is kept as a run artifact for 7 days: download it and open it in a
+# browser. Once the repo is public it can be published on GitHub Pages.
+on:
+  workflow_dispatch:
+    inputs:
+      target:
+        description: "prod, or ci for the models a branch run built"
+        required: true
+        default: prod
+        type: choice
+        options: [prod, ci]
+  # A PR that changes this workflow builds the docs from the ci_* models, so the
+  # change is tested before it merges (a manual trigger only works from main).
+  pull_request:
+    paths:
+      - .github/workflows/docs.yml
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  docs:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      DBT_TARGET: ${{ inputs.target || 'ci' }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
+
+      - name: Install dbt
+        run: uv sync --frozen --no-default-groups --group transform
+
+      # Reads the warehouse's catalog (column types, row counts), never table rows.
+      - name: Generate the docs site
+        env:
+          DATABRICKS_HOST: ${{ secrets.DATABRICKS_HOST }}
+          DATABRICKS_HTTP_PATH: ${{ secrets.DATABRICKS_HTTP_PATH }}
+          DATABRICKS_TOKEN: ${{ secrets.DATABRICKS_TOKEN }}
+        run: |
+          uv run --no-sync dbt docs generate --static \
+            --project-dir transform --profiles-dir transform --target "$DBT_TARGET"
+          size=$(du -h transform/target/static_index.html | cut -f1)
+          echo "Docs site built: static_index.html ($size), target $DBT_TARGET" | tee -a "$GITHUB_STEP_SUMMARY"
+
+      - name: Keep the site for 7 days
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: dbt-docs-${{ env.DBT_TARGET }}
+          path: transform/target/static_index.html
+          retention-days: 7
+          if-no-files-found: error

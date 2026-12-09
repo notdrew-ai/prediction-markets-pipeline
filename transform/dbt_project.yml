@@ -30,3 +30,8 @@ models:
     marts:
       +materialized: table
       +schema: marts
+      # Write the descriptions into Unity Catalog too, so they show up wherever the
+      # tables are used (Catalog Explorer, Power BI), not only in the dbt docs.
+      +persist_docs:
+        relation: true
+        columns: true

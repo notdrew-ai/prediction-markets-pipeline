@@ -11,6 +11,7 @@ models:
         description: Surrogate key, market_id + snapshot_date. Proves the grain.
         data_tests: [unique, not_null]
       - name: market_id
+        description: Polymarket's market id.
         data_tests: [not_null]
       - name: snapshot_date
         description: UTC date of the snapshot (the ingest date).
@@ -42,6 +43,7 @@ models:
       it resolved, with the same "settled" rule as the refetch step.
     columns:
       - name: market_id
+        description: Polymarket's market id.
         data_tests: [unique, not_null]
       - name: resolution_source
         description: markets_by_id (daily refetch) or markets_closed (backfill).
@@ -72,6 +74,7 @@ models:
               config:
                 where: "resolution_type = 'decisive'"
       - name: closed_at
+        description: When Polymarket closed the market (closedTime).
         data_tests:
           # 98 settled markets from the 12-08 backfill have no closedTime in the API
           # (see stg_polymarket__markets.closed_at). They stay out of calibration:
