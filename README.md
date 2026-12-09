@@ -2,7 +2,7 @@
 
 **Are prediction markets well calibrated?** When markets price an outcome at 70%, does it happen about 70% of the time? This repo is the data platform that answers it: a daily ELT pipeline that lands public Polymarket market data, models it with dbt on Databricks, and tests it before anyone looks at a chart.
 
-> **Status: week 1.** The pipeline runs end to end (API → Databricks → dbt tests) on a daily schedule. Models and results arrive in the next milestones. Every number in this README will be measured from this repo's own runs, never estimated.
+> **Status: week 2.** The pipeline runs daily end to end (API → Databricks → dbt tests), with a year of resolved markets backfilled and the first calibration results below. Every number in this README is measured from this repo's own runs, never estimated.
 
 ## Architecture
 
@@ -52,17 +52,49 @@ make ci       # everything CI runs: lint, tests, dbt parse
 
 ## Data model and lineage
 
-_Pending: published dbt docs site (lineage graph) once the marts exist._
+Star schema: `dim_markets` (one row per market) with two facts, `fct_market_days` (one row per market per daily snapshot) and `fct_forecasts` (one row per resolved market per horizon). _A published dbt docs site with the lineage graph is next._
 
 ## Tests and data quality
 
 - **Unit tests:** retry/backoff policy, keyset pagination, landing (layout, reruns, no partial files on failure), loader statements, lookups by id, which markets get refetched and when a result counts as final. No network.
-- **dbt tests:** grain (`unique` + `not_null` on `market_snapshot_id`), required fields, accepted values, source freshness.
+- **dbt tests:** every model's grain (`unique` + `not_null` on its key), required fields, accepted values, relationships (every fact row has its market), source freshness, at-least-99.9%-filled tests for fields the API sometimes leaves out, and singular tests (every close time parses; every forecast sits inside its horizon).
 - **CI on every PR:** ruff, sqlfluff, YAML checks, full-history secret scan, pytest, `dbt parse`.
 
 ## Results
 
-_Pending first runs._
+_Measured on 2026-12-09 from all the data loaded so far. Every table comes from a saved analysis (name in brackets), and the Explore workflow reruns it. Method and limits: [ADR 0007](docs/decisions/0007-scoring-forecasts.md)._
+
+**The data.** 1,163,328 markets resolved with a clear winner. That's every closed market with a scheduled end since 2025-12-01 and at least $1,000 traded, plus what the daily job has captured since. Of those, 679,347 have their price history so far; the rest are fetched a little each day. That gives 506,669 forecasts taken 24 hours before the close and 217,484 taken 7 days before. A market only gets a 7-day forecast if it was trading by then. [`forecast_coverage`]
+
+**A day before the close, prices are well calibrated.** In every 10-point bucket, the share of first outcomes that won is within 2.3 points of the average price. [`calibration_buckets`]
+
+| Priced | Forecasts | Average price | Won |
+|---|---:|---:|---:|
+| 0–10% | 160,730 | 2.7% | 3.2% |
+| 10–20% | 47,980 | 14.5% | 16.4% |
+| 20–30% | 51,899 | 25.0% | 26.1% |
+| 30–40% | 47,278 | 34.7% | 35.4% |
+| 40–50% | 55,480 | 45.3% | 43.3% |
+| 50–60% | 73,021 | 52.4% | 53.0% |
+| 60–70% | 23,402 | 64.5% | 64.0% |
+| 70–80% | 18,152 | 74.5% | 72.2% |
+| 80–90% | 11,376 | 84.4% | 82.5% |
+| 90–100% | 17,351 | 96.0% | 95.3% |
+
+**Brier scores.** Lower is better; always saying 50% scores 0.25. The baseline gives every market the same forecast: the share of first outcomes that won. Skill is how much of the baseline's error the market removes. [`calibration_summary`]
+
+| Horizon | Markets | Forecasts | Brier | Baseline | Skill |
+|---|---|---:|---:|---:|---:|
+| 24 hours | all | 506,669 | 0.149 | 0.216 | 0.312 |
+| 24 hours | Yes/No questions | 288,724 | 0.105 | 0.174 | 0.398 |
+| 24 hours | other (teams, over/under, …) | 217,945 | 0.207 | 0.246 | 0.160 |
+| 7 days | all | 217,484 | 0.176 | 0.217 | 0.190 |
+| 7 days | Yes/No questions | 119,425 | 0.141 | 0.186 | 0.242 |
+| 7 days | other | 98,059 | 0.218 | 0.241 | 0.095 |
+
+**A week out, one bucket is far off.** First outcomes priced 40–50% won only 30.1% of the time (49,610 forecasts). Every other bucket, at either horizon, is within 6.2 points. These are mostly soccer "will this team win?" markets (slug prefixes such as `ucl`, `uel`, `epl`, `lal`, `mls`). Priced around 47%, they won 18–34% of the time. Their prices had moved before the forecast, so they aren't untouched starting values. Why they sit so high a week out is still an open question. [`week_ahead_40_50`]
+
+**Read these with the limits in mind.** A market closes when its result is known, which can be long before its scheduled end, and that flatters the 24-hour horizon. Each market is scored on its first listed outcome only. Markets that traded less than $1,000 aren't included.
 
 ## Tradeoffs and what I'd do next
 
