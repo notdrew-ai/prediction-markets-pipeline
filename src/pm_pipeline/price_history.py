@@ -43,6 +43,12 @@ class PendingTokens:
 # the close; before that, the market is asked again on a later run.
 EMPTY_IS_FINAL_AFTER_HOURS = 24
 
+# The shortest forecast horizon is 24 hours (ADR 0007): a market open for less
+# than that can never have a forecast, so its history isn't fetched at all. Most
+# resolved markets are short (15-minute crypto, single games), so this keeps the
+# work list to the markets calibration can use. Unknown open times are kept.
+MIN_HOURS_OPEN = 24
+
 
 def pending_statement(catalog: str, marts_schema: str, max_markets: int) -> str:
     if not 1 <= max_markets <= 500_000:
@@ -77,9 +83,13 @@ from {dim_markets} as dim_markets
 left anti join done on dim_markets.market_id = done.market_id
 where dim_markets.resolution_type = 'decisive'
     and dim_markets.first_outcome_token_id is not null
+    and coalesce(
+        dim_markets.closed_at >= dim_markets.starts_at + interval {MIN_HOURS_OPEN} hours,
+        true
+    )
 order by dim_markets.closed_at desc
 limit {int(max_markets)}
-"""  # noqa: S608 - identifiers are validated; the limit and window are ints
+"""  # noqa: S608 - identifiers are validated; the limit and windows are ints
 
 
 def find_pending_tokens(

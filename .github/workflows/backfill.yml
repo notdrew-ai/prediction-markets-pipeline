@@ -11,6 +11,7 @@ on:
       end_date_min:
         description: "Earliest scheduled end date, YYYY-MM-DD"
         required: true
+        default: "2025-12-01"
         type: string
       volume_min:
         description: "Minimum lifetime volume in USD (keep it equal to the daily cutoff)"
@@ -21,6 +22,11 @@ on:
         description: "Optional page cap for a test run (blank = everything)"
         required: false
         type: string
+      history_only:
+        description: "Skip the closed-market pull; only catch up on price history"
+        required: false
+        default: false
+        type: boolean
   # A pull request that changes this workflow runs it as a 2-page smoke test
   # (ci_* schemas). A manual run only works once the file is on main.
   pull_request:
@@ -40,21 +46,30 @@ defaults:
     shell: bash
 
 jobs:
+  # No raw-file artifact here, unlike the daily job: everything a backfill fetches
+  # can be fetched again, and one full backfill could fill the 500 MB of artifact
+  # storage GitHub Free includes, which the daily job needs for open snapshots
+  # (those can't be fetched again).
   backfill:
     runs-on: ubuntu-latest
-    # Closed-market ingest + load + dbt (~20 min), the 75-minute price-history
-    # budget plus its last part, then the final load and build.
+    # Keep equal to JOB_TIMEOUT_MIN below: the price-history budget is fitted to it.
     timeout-minutes: 150
     env:
       # Inputs go through env vars, never straight into the shell script.
       END_DATE_MIN: ${{ inputs.end_date_min || '2025-12-01' }}
       VOLUME_MIN: ${{ inputs.volume_min || '1000' }}
       MAX_PAGES: ${{ github.event_name == 'pull_request' && '2' || inputs.max_pages }}
+      JOB_TIMEOUT_MIN: 150
+      HISTORY_ONLY: ${{ inputs.history_only || false }}
       # Price history: everything for a real backfill, a taste for PR tests. No new
-      # part starts after the budget; the daily job picks up whatever is left.
+      # part starts after the budget, which also shrinks to fit the time the job has
+      # left (a long closed-market pull leaves less). The rest waits for the next run.
       HISTORY_CAP: ${{ github.event_name == 'pull_request' && '100' || '500000' }}
-      HISTORY_BUDGET_MIN: ${{ github.event_name == 'pull_request' && '5' || '75' }}
+      HISTORY_BUDGET_MIN: ${{ github.event_name == 'pull_request' && '5' || '110' }}
     steps:
+      - name: Note when the job started
+        run: echo "JOB_STARTED_AT=$(date +%s)" >> "$GITHUB_ENV"
+
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
@@ -74,15 +89,18 @@ jobs:
         run: uv sync --frozen --no-default-groups
 
       - name: Ingest closed markets
+        if: ${{ !inputs.history_only }}
         run: |
           uv run --no-sync pm-pipeline ingest polymarket-markets --closed \
             --end-date-min "$END_DATE_MIN" --volume-min "$VOLUME_MIN" \
             ${MAX_PAGES:+--max-pages "$MAX_PAGES"} | tee -a run-log.jsonl
 
       - name: Profile the closed markets (fields, types, formats, date ranges)
+        if: ${{ !inputs.history_only }}
         run: uv run --no-sync pm-pipeline profile data/raw/polymarket/markets_closed
 
       - name: Load into Databricks (PUT into volume + COPY INTO)
+        if: ${{ !inputs.history_only }}
         env:
           DATABRICKS_HOST: ${{ secrets.DATABRICKS_HOST }}
           DATABRICKS_HTTP_PATH: ${{ secrets.DATABRICKS_HTTP_PATH }}
@@ -114,9 +132,18 @@ jobs:
           DATABRICKS_TOKEN: ${{ secrets.DATABRICKS_TOKEN }}
           MARTS_SCHEMA: ${{ github.ref == 'refs/heads/main' && 'marts' || 'ci_marts' }}
         run: |
+          # Leave 20 minutes for the last part, the load and the dbt build.
+          elapsed=$(( ($(date +%s) - JOB_STARTED_AT) / 60 ))
+          budget=$(( JOB_TIMEOUT_MIN - elapsed - 20 ))
+          if (( budget > HISTORY_BUDGET_MIN )); then budget=$HISTORY_BUDGET_MIN; fi
+          if (( budget < 5 )); then
+            echo "Only $(( JOB_TIMEOUT_MIN - elapsed )) minutes left; price history waits for the next run."
+            exit 0
+          fi
+          echo "Price-history time budget: $budget minutes"
           uv run --no-sync pm-pipeline ingest polymarket-price-history \
             --marts-schema "$MARTS_SCHEMA" --max-markets "$HISTORY_CAP" \
-            --time-budget-minutes "$HISTORY_BUDGET_MIN" | tee -a run-log.jsonl
+            --time-budget-minutes "$budget" | tee -a run-log.jsonl
 
       # Runs even if the fetch failed part-way, so the parts it landed are kept.
       - name: Load the price history and build the models that use it
@@ -139,18 +166,12 @@ jobs:
         if: always()
         run: |
           {
-            echo "### Backfill (scheduled end ≥ $END_DATE_MIN, volume ≥ \$$VOLUME_MIN)"
+            if [ "$HISTORY_ONLY" = "true" ]; then
+              echo "### Backfill: price history only"
+            else
+              echo "### Backfill (scheduled end ≥ $END_DATE_MIN, volume ≥ \$$VOLUME_MIN)"
+            fi
             echo '```json'
             cat run-log.jsonl 2>/dev/null || echo "(no summary)"
             echo '```'
           } >> "$GITHUB_STEP_SUMMARY"
-
-      - name: Keep raw files for 7 days, even if the run failed (private repo only)
-        # Once the repo is public, raw data is never attached to runs (data terms).
-        if: always() && github.event.repository.private
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: raw-backfill-${{ github.run_id }}
-          path: data/raw/
-          retention-days: 7
-          if-no-files-found: ignore

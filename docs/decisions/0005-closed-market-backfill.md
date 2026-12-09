@@ -11,7 +11,7 @@
 ## How it works
 
 1. `pm-pipeline ingest polymarket-markets --closed --end-date-min 2025-12-01 --volume-min 1000`: the same ingester, pagination, retries and identifier scrubbing as the daily job.
-2. Profiled, loaded, and built like a daily run. It shares the daily job's concurrency group, so the two never run at once. Raw files are kept for 7 days as an artifact, even if the run fails.
+2. Profiled, loaded, and built like a daily run. It shares the daily job's concurrency group, so the two never run at once. Unlike the daily job, it keeps no raw-file artifact (changed 12-08): everything it fetches can be fetched again, and one full backfill could fill the 500 MB of artifact storage GitHub Free includes, which the daily job needs for open snapshots that can't be fetched again.
 3. `int_polymarket__market_resolutions` takes each market's latest closed-state row from either source. `dim_markets` now covers backfill-only markets too, with `in_daily_snapshot = false` and `snapshot_days = 0`.
 4. The daily refetch counts backfilled markets as settled, so it never fetches them again.
 

@@ -244,7 +244,10 @@ jobs:
       - name: Keep raw files for 7 days, even if the run failed (private repo only)
         # Saved on failure too, so a later run can load them (the recovery step above).
         # Once the repo is public, raw data is never attached to runs (data terms).
+        # GitHub Free includes 500 MB of artifact storage in all. If it's ever full,
+        # this step warns instead of turning a run that loaded its data red.
         if: always() && github.event.repository.private
+        continue-on-error: true
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: raw-${{ github.run_id }}

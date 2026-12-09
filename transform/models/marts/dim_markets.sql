@@ -53,6 +53,7 @@ select
     coalesce(latest_day.event_slug, resolutions.event_slug) as event_slug,
     coalesce(latest_day.is_neg_risk, resolutions.is_neg_risk) as is_neg_risk,
     coalesce(latest_day.outcomes, resolutions.outcomes) as outcomes,
+    coalesce(latest_day.starts_at, resolutions.starts_at) as starts_at,
     coalesce(latest_day.ends_at, resolutions.ends_at) as ends_at,
     resolutions.first_outcome_token_id,
     coverage.market_id is not null as in_daily_snapshot,

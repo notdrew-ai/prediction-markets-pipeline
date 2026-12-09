@@ -35,6 +35,7 @@ priced as (
         event_id,
         event_slug,
         is_neg_risk,
+        starts_at,
         ends_at,
         volume_usd,
         -- The first outcome's CLOB token: the key for its price history.
@@ -90,6 +91,7 @@ select
     event_id,
     event_slug,
     is_neg_risk,
+    starts_at,
     ends_at,
     volume_usd,
     first_outcome_token_id,

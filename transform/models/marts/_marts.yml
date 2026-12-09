@@ -14,6 +14,8 @@ models:
         data_tests: [not_null]
       - name: snapshot_days
         description: Days the market appeared in the daily snapshot (0 for backfill-only markets).
+      - name: starts_at
+        description: When the market opened (the API's startDate).
       - name: first_outcome_token_id
         description: CLOB token of the first outcome, the key for its price history.
       - name: resolution_source

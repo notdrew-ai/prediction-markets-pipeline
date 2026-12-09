@@ -37,5 +37,6 @@ select
     volume_usd,
     volume_24h_usd,
     liquidity_usd,
+    starts_at,
     ends_at
 from open_snapshots
