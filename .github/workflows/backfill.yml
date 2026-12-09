@@ -143,7 +143,7 @@ jobs:
           echo "Price-history time budget: $budget minutes"
           uv run --no-sync pm-pipeline ingest polymarket-price-history \
             --marts-schema "$MARTS_SCHEMA" --max-markets "$HISTORY_CAP" \
-            --time-budget-minutes "$budget" | tee -a run-log.jsonl
+            --time-budget-minutes "$budget" --workers 4 | tee -a run-log.jsonl
 
       # Runs even if the fetch failed part-way, so the parts it landed are kept.
       - name: Load the price history and build the models that use it

@@ -8,14 +8,19 @@ Docs: https://docs.polymarket.com (CLOB API, `POST /batch-prices-history`).
   back at 12 hours (720) or coarser; finer settings return nothing for them
   (reported by API users, matches what we need for day-ahead forecasts).
 - Rate limits (docs, checked 2026-12-08): `/prices-history` 1,000 requests / 10s;
-  the batch route isn't listed. The shared client's pacing (4 requests/s) stays
-  far below either.
+  the batch route isn't listed. The CLOB client is paced at 10 requests/s at most
+  (CLOB_MIN_INTERVAL_S), a tenth of that.
+- One request at a time tops out near 4 a second (measured 12-09: 25,005 requests
+  in 6,568 s). `workers` runs a few at once so the 10-a-second pace can be used;
+  the client's pacing still spaces their starts, and records still come out in
+  the order they were asked for.
 """
 
 from __future__ import annotations
 
 import logging
 from collections.abc import Iterator, Sequence
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from typing import Any
 
@@ -41,16 +46,24 @@ def iter_price_histories(
     *,
     fidelity_minutes: int = DEFAULT_FIDELITY_MINUTES,
     stats: HistoryStats | None = None,
+    workers: int = 1,
 ) -> Iterator[dict[str, Any]]:
     """Yield one record per (market_id, token_id): the token's whole price history.
 
     A token with no history still yields a record (with an empty list), so it is
-    stored as tried and not asked for again every day.
+    stored as tried and not asked for again every day. With `workers` > 1, that
+    many requests run at once; records still come out in input order.
     """
+    if workers < 1:
+        raise ValueError("workers must be at least 1")
     stats = stats if stats is not None else HistoryStats()
-    for start in range(0, len(markets), MAX_TOKENS_PER_REQUEST):
-        chunk = markets[start : start + MAX_TOKENS_PER_REQUEST]
-        tokens = [token_id for _, token_id in chunk]
+    batches = [
+        markets[start : start + MAX_TOKENS_PER_REQUEST]
+        for start in range(0, len(markets), MAX_TOKENS_PER_REQUEST)
+    ]
+
+    def fetch(batch: Sequence[tuple[str, str]]) -> dict[str, Any]:
+        tokens = [token_id for _, token_id in batch]
         body = client.post_json(
             BATCH_PRICES_PATH,
             {"markets": tokens, "interval": "max", "fidelity": fidelity_minutes},
@@ -64,7 +77,12 @@ def iter_price_histories(
             raise RuntimeError(
                 f"Got price history for {len(unexpected)} token(s) that weren't requested"
             )
-        for market_id, token_id in chunk:
+        return history
+
+    def records(
+        batch: Sequence[tuple[str, str]], history: dict[str, Any]
+    ) -> Iterator[dict[str, Any]]:
+        for market_id, token_id in batch:
             points = [
                 {"t": int(point["t"]), "p": float(point["p"])}
                 for point in history.get(token_id) or []
@@ -79,3 +97,16 @@ def iter_price_histories(
                 "fidelity_minutes": fidelity_minutes,
                 "history": points,
             }
+
+    if workers == 1:
+        for batch in batches:
+            yield from records(batch, fetch(batch))
+        return
+    # pool.map hands results back in submission order. If anything fails or the
+    # caller stops early, requests that haven't started are cancelled.
+    pool = ThreadPoolExecutor(max_workers=workers, thread_name_prefix="clob-history")
+    try:
+        for batch, history in zip(batches, pool.map(fetch, batches), strict=True):
+            yield from records(batch, history)
+    finally:
+        pool.shutdown(wait=True, cancel_futures=True)

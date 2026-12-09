@@ -105,6 +105,12 @@ def build_parser() -> argparse.ArgumentParser:
         default=None,
         help="Start no new part after this long; the next run picks up the rest",
     )
+    history.add_argument(
+        "--workers",
+        type=int,
+        default=4,
+        help="Requests in flight at once (the client's pacing still spaces them)",
+    )
 
     profile = commands.add_parser(
         "profile", help="Print field coverage, types and formats of landed files"
@@ -363,7 +369,7 @@ def ingest_polymarket_price_history(args: argparse.Namespace, settings: Settings
         settings.polymarket_clob_url,
         timeout_s=settings.http_timeout_s,
         max_attempts=settings.http_max_attempts,
-        min_interval_s=settings.http_min_interval_s,
+        min_interval_s=settings.clob_min_interval_s,
         user_agent=settings.user_agent,
     ) as client:
 
@@ -387,7 +393,9 @@ def ingest_polymarket_price_history(args: argparse.Namespace, settings: Settings
 
         outcome = fetch_in_parts(
             pending.markets,
-            fetch=lambda chunk: iter_price_histories(client, chunk, stats=stats),
+            fetch=lambda chunk: iter_price_histories(
+                client, chunk, stats=stats, workers=args.workers
+            ),
             land=land,
             part_size=args.part_size,
             time_budget_s=budget_s,

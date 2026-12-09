@@ -93,7 +93,7 @@ def test_price_history_step_lands_one_record_per_market(tmp_path, monkeypatch):
     )
     settings = dataclasses.replace(Settings.from_env(), raw_dir=tmp_path)
     args = argparse.Namespace(
-        marts_schema="marts", max_markets=100, part_size=1, time_budget_minutes=None
+        marts_schema="marts", max_markets=100, part_size=1, time_budget_minutes=None, workers=2
     )
 
     summary = cli.ingest_polymarket_price_history(args, settings)
@@ -119,7 +119,11 @@ def test_nothing_pending_means_no_request_and_no_file(tmp_path, monkeypatch):
 
     summary = cli.ingest_polymarket_price_history(
         argparse.Namespace(
-            marts_schema="marts", max_markets=100, part_size=2_000, time_budget_minutes=None
+            marts_schema="marts",
+            max_markets=100,
+            part_size=2_000,
+            time_budget_minutes=None,
+            workers=4,
         ),
         settings,
     )

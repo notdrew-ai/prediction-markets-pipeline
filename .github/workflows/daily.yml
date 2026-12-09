@@ -213,7 +213,7 @@ jobs:
           MARTS_SCHEMA: ${{ github.ref == 'refs/heads/main' && 'marts' || 'ci_marts' }}
         run: |
           uv run --no-sync pm-pipeline ingest polymarket-price-history \
-            --marts-schema "$MARTS_SCHEMA" --max-markets 100000 --time-budget-minutes 20 \
+            --marts-schema "$MARTS_SCHEMA" --max-markets 100000 --time-budget-minutes 20 --workers 4 \
             | tee -a run-log.jsonl
 
       # Runs even if the fetch failed part-way, so the parts it landed are kept.
