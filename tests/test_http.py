@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import threading
+
 import httpx
 import pytest
 
@@ -89,6 +91,37 @@ def test_paces_requests():
     client.get_json("/a")
     client.get_json("/b")
     assert sleeps == [1.0]
+
+
+def test_callers_arriving_together_get_evenly_spaced_slots():
+    # Three requests that arrive at the same moment (the clock doesn't move): each
+    # reserves the next free slot, so they start 1s apart instead of all at once.
+    client = HttpClient(
+        "https://api.example.test",
+        transport=httpx.MockTransport(lambda r: httpx.Response(200, json={})),
+        min_interval_s=1.0,
+        sleep=(sleeps := []).append,
+        clock=lambda: 0.0,
+    )
+    for path in ("/a", "/b", "/c"):
+        client.get_json(path)
+    assert sleeps == [1.0, 2.0]
+
+
+def test_counts_every_request_when_shared_between_threads():
+    client, _ = make_client(lambda r: httpx.Response(200, json={}))
+
+    def work():
+        for _ in range(25):
+            client.get_json("/x")
+
+    threads = [threading.Thread(target=work) for _ in range(8)]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join()
+
+    assert (client.request_count, client.retry_count) == (200, 0)
 
 
 @pytest.mark.parametrize("attempt", range(1, 12))

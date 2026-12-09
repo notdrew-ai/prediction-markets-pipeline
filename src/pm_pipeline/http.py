@@ -13,6 +13,8 @@ Policy
   capped. Jitter spreads retries out so clients don't retry in lockstep.
 - Pace every request (a minimum gap between calls) so we stay well under
   the API's published limits instead of discovering them the hard way.
+- Safe to share between threads: each request reserves its start slot under a
+  lock, so concurrent requests are spaced exactly like sequential ones.
 
 `sleep` and `clock` are injectable so tests run instantly with no network.
 """
@@ -21,6 +23,7 @@ from __future__ import annotations
 
 import logging
 import random
+import threading
 import time
 from collections.abc import Callable, Mapping
 from typing import Any
@@ -86,6 +89,7 @@ class HttpClient:
         self._sleep = sleep
         self._clock = clock
         self._last_request_at: float | None = None
+        self._lock = threading.Lock()
         self.request_count = 0
         self.retry_count = 0
 
@@ -99,11 +103,20 @@ class HttpClient:
         self._client.close()
 
     def _pace(self) -> None:
-        if self._last_request_at is not None:
-            wait = self._min_interval_s - (self._clock() - self._last_request_at)
-            if wait > 0:
-                self._sleep(wait)
-        self._last_request_at = self._clock()
+        """Wait for this request's start slot: at least min_interval after the last one.
+
+        The slot is reserved under the lock and the wait happens outside it, so
+        threads queue up evenly instead of all firing after the same gap.
+        """
+        with self._lock:
+            now = self._clock()
+            start = now
+            if self._last_request_at is not None:
+                start = max(now, self._last_request_at + self._min_interval_s)
+            self._last_request_at = start
+            self.request_count += 1
+        if start > now:
+            self._sleep(start - now)
 
     def get_json(self, path: str, params: Mapping[str, Any] | None = None) -> Any:
         """GET `path` and return parsed JSON, retrying transient failures."""
@@ -123,7 +136,6 @@ class HttpClient:
     ) -> Any:
         for attempt in range(1, self._max_attempts + 1):
             self._pace()
-            self.request_count += 1
             try:
                 response = self._client.request(method, path, params=params, json=json)
             except httpx.TransportError as exc:
@@ -140,7 +152,8 @@ class HttpClient:
 
             if attempt == self._max_attempts:
                 raise RetryError(f"{method} {path} failed after {attempt} attempts ({reason})")
-            self.retry_count += 1
+            with self._lock:
+                self.retry_count += 1
             log.warning(
                 "%s %s attempt %d/%d failed (%s); retrying in %.1fs",
                 method,

@@ -20,6 +20,7 @@ class Settings:
     http_timeout_s: float
     http_max_attempts: int
     http_min_interval_s: float
+    clob_min_interval_s: float
     user_agent: str
     log_level: str
     # Databricks: optional, only the load step needs them.
@@ -40,6 +41,9 @@ class Settings:
             http_max_attempts=int(os.getenv("HTTP_MAX_ATTEMPTS", "5")),
             # 0.25s between requests = 4 req/s, far below Polymarket's published limits.
             http_min_interval_s=float(os.getenv("HTTP_MIN_INTERVAL_S", "0.25")),
+            # CLOB price history: 0.1s = at most 10 req/s, a tenth of the documented
+            # 1,000 per 10s for /prices-history (sources/clob.py).
+            clob_min_interval_s=float(os.getenv("CLOB_MIN_INTERVAL_S", "0.1")),
             user_agent=os.getenv(
                 "HTTP_USER_AGENT", "prediction-markets-pipeline/0.1 (personal portfolio project)"
             ),
