@@ -10,10 +10,10 @@ Docs: https://docs.polymarket.com (CLOB API, `POST /batch-prices-history`).
 - Rate limits (docs, checked 2026-12-08): `/prices-history` 1,000 requests / 10s;
   the batch route isn't listed. The CLOB client is paced at 10 requests/s at most
   (CLOB_MIN_INTERVAL_S), a tenth of that.
-- Requests take ~0.5 s each, so one at a time leaves the pace unused: a year of
-  resolved markets is ~40,000 requests, over 7 hours in a row. `workers` runs a
-  few at once (the client's pacing still spaces their starts), which cuts that
-  to a bit over an hour. Records still come out in the order they were asked for.
+- One request at a time tops out near 4 a second (measured 12-09: 25,005 requests
+  in 6,568 s). `workers` runs a few at once so the 10-a-second pace can be used;
+  the client's pacing still spaces their starts, and records still come out in
+  the order they were asked for.
 """
 
 from __future__ import annotations
