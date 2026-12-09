@@ -18,6 +18,7 @@ models:
         description: Gamma market id.
         data_tests: [not_null]
       - name: ingest_date
+        description: UTC day of the run that fetched this row.
         data_tests: [not_null]
       - name: question
         description: The market's question text.
@@ -60,6 +61,7 @@ models:
               config:
                 where: "is_closed"
       - name: is_closed
+        description: The API's closed flag at fetch time.
         data_tests: [not_null]
       - name: uma_resolution_status
         description: Where the market is in the resolution process. Empty until someone proposes an outcome.
@@ -78,11 +80,13 @@ models:
         description: Surrogate key, token_id + point time. Proves the grain.
         data_tests: [unique, not_null]
       - name: market_id
+        description: The market whose first-outcome token this history belongs to.
         data_tests: [not_null]
       - name: token_id
         description: The CLOB token of the market's first outcome.
         data_tests: [not_null]
       - name: priced_at
+        description: Time of the point, always 00:00 or 12:00 UTC (12-hour fidelity).
         data_tests: [not_null]
       - name: price
         description: The first outcome's price at that time, between 0 and 1.

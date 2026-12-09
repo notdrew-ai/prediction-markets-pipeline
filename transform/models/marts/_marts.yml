@@ -8,29 +8,61 @@ models:
       What it asks, its parent event, which days we saw it, and how it resolved.
     columns:
       - name: market_id
+        description: Polymarket's market id. The key every fact table joins on.
         data_tests: [unique, not_null]
+      - name: question
+        description: The question the market asks, as Polymarket words it.
+        data_tests: [not_null]
+      - name: market_slug
+        description: The market's URL slug on Polymarket.
+      - name: event_id
+        description: >
+          The parent event. An event groups related markets, such as every outcome
+          of one game. Missing on a handful of markets.
+      - name: event_slug
+        description: >
+          The parent event's URL slug. Its first word (nba, epl, ucl, ...) works as a
+          rough category, since the API has no category field.
+      - name: is_neg_risk
+        description: >
+          True when the event has exactly one winner among its markets (for example
+          home / draw / away), so their Yes prices should add up to about 1.
+      - name: outcomes
+        description: >
+          The outcome labels, in order. Forecasts score the first one (ADR 0007).
+      - name: is_yes_no
+        description: >
+          True when the outcomes are exactly ["Yes", "No"]. Elsewhere the first
+          outcome is an arbitrary side, such as a team or "Over".
+        data_tests: [not_null]
+      - name: starts_at
+        description: When the market opened (the API's startDate).
+      - name: ends_at
+        description: >
+          The scheduled end (the API's endDate). Not when the market closed; that's
+          closed_at, and the two can be months apart.
+      - name: first_outcome_token_id
+        description: CLOB token of the first outcome, the key for its price history.
       - name: in_daily_snapshot
         description: True if the market appeared in at least one daily snapshot.
         data_tests: [not_null]
+      - name: first_snapshot_date
+        description: First UTC day the market was in the daily snapshot. Null for backfill-only markets.
+      - name: last_snapshot_date
+        description: Last UTC day the market was in the daily snapshot. Null for backfill-only markets.
       - name: snapshot_days
         description: Days the market appeared in the daily snapshot (0 for backfill-only markets).
-      - name: starts_at
-        description: When the market opened (the API's startDate).
-      - name: first_outcome_token_id
-        description: CLOB token of the first outcome, the key for its price history.
-      - name: resolution_source
+      - name: final_volume_usd
+        description: Lifetime volume traded in USD, as of the market's resolution.
+      - name: closed_at
         description: >
-          Where the resolution came from: markets_by_id (daily refetch) or
-          markets_closed (backfill). Null while unresolved and not refetched.
-        data_tests:
-          - accepted_values:
-              arguments:
-                values: [markets_by_id, markets_closed]
-      - name: question
-        data_tests: [not_null]
-      - name: is_yes_no
-        description: True when the outcomes are exactly ["Yes", "No"].
-        data_tests: [not_null]
+          When Polymarket closed the market (the API's closedTime). Missing for a
+          few closed markets the API gives no close time (104 of 1,168,426 in the
+          12-08 backfill).
+      - name: uma_resolution_status
+        description: >
+          Where the market's UMA oracle resolution stands (for example resolved).
+          Null when the market wasn't resolved through UMA.
       - name: resolution_type
         description: >
           decisive, split, other or unsettled (see int_polymarket__market_resolutions).
@@ -39,6 +71,16 @@ models:
           - accepted_values:
               arguments:
                 values: [decisive, split, other, unsettled]
+      - name: winning_outcome
+        description: The label of the outcome that won. Only set when decisive.
+      - name: resolution_source
+        description: >
+          Where the resolution came from: markets_by_id (daily refetch) or
+          markets_closed (backfill). Null while unresolved and not refetched.
+        data_tests:
+          - accepted_values:
+              arguments:
+                values: [markets_by_id, markets_closed]
       - name: is_resolved
         description: True once the market's result is final.
         data_tests: [not_null]
@@ -48,17 +90,47 @@ models:
       One row per market per snapshot day: the market's forecast that day (first
       outcome's price), trading activity, and, for decisively resolved markets,
       whether the first outcome won and how many hours before the close the
-      snapshot was taken. The input for calibration.
+      snapshot was taken. Only markets the daily job saw while open; price history
+      (fct_forecasts) covers the rest.
     columns:
       - name: market_day_id
+        description: market_id and snapshot_date, joined with a pipe. The grain.
         data_tests: [unique, not_null]
       - name: market_id
+        description: The market (dim_markets).
         data_tests:
           - not_null
           - relationships:
               arguments:
                 to: ref('dim_markets')
                 field: market_id
+      - name: snapshot_date
+        description: UTC day of the snapshot. The latest run of the day wins.
+      - name: snapshot_at
+        description: When that run fetched the market.
+      - name: first_outcome_price
+        description: The first outcome's price in that snapshot, between 0 and 1.
+        data_tests:
+          - in_range:
+              arguments:
+                min_value: 0
+                max_value: 1
+      - name: last_trade_price
+        description: Price of the market's most recent trade at snapshot time.
+      - name: best_bid
+        description: Highest bid on the order book at snapshot time.
+      - name: best_ask
+        description: Lowest ask on the order book at snapshot time.
+      - name: bid_ask_spread
+        description: best_ask minus best_bid. Wide spreads mean thin trading.
+      - name: volume_usd
+        description: Lifetime volume traded in USD, as of the snapshot.
+      - name: volume_24h_usd
+        description: Volume traded in the 24 hours before the snapshot, in USD.
+      - name: liquidity_usd
+        description: Liquidity on the order book at snapshot time, in USD, as the API reports it.
+      - name: resolution_type
+        description: How the market resolved (see dim_markets). Null while open.
       - name: first_outcome_won
         description: 1 if the first listed outcome won, 0 if not. Null unless decisive.
         data_tests:
@@ -66,12 +138,8 @@ models:
               arguments:
                 values: [0, 1]
                 quote: false
-      - name: first_outcome_price
-        data_tests:
-          - in_range:
-              arguments:
-                min_value: 0
-                max_value: 1
+      - name: hours_before_close
+        description: Hours from the snapshot to the market's close. Null until it closes.
 
   - name: fct_forecasts
     description: >
@@ -82,8 +150,10 @@ models:
       and the Brier score (ADR 0007).
     columns:
       - name: forecast_id
+        description: market_id and horizon_hours, joined with a pipe. The grain.
         data_tests: [unique, not_null]
       - name: market_id
+        description: The market (dim_markets).
         data_tests:
           - not_null
           - relationships:
@@ -98,9 +168,12 @@ models:
               arguments:
                 values: [24, 168]
                 quote: false
+      - name: priced_at
+        description: Time of the price point used, always 00:00 or 12:00 UTC.
       - name: hours_before_close
         description: How long before the close the price was taken, between the horizon and 12 hours more.
       - name: first_outcome_price
+        description: The forecast, the first outcome's price at priced_at, between 0 and 1.
         data_tests:
           - not_null
           - in_range:
