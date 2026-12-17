@@ -18,8 +18,7 @@ flowchart LR
     INT --> MARTS["dbt marts (star schema)<br/>dim_markets, fct_market_days,<br/>fct_forecasts"]
     MARTS -.->|"resolved markets<br/>without history"| CLOB
     MARTS --> RESULTS["Calibration and Brier score<br/>(saved analyses)"]
-    MARTS --> BI["Power BI + paginated report<br/>(Project 2)"]
-    MARTS --> DOCS["Generated docs<br/>(Project 3)"]
+    MARTS --> BI["Power BI report<br/>(separate repo)"]
     GHA["GitHub Actions<br/>daily job, backfill, CI"] -.->|orchestrates| GAMMA
 ```
 
