@@ -71,8 +71,36 @@ def test_diagnostics_show_points_that_sit_inside_a_bucket():
     assert result["stored_points_on_12h_boundaries"] == 0.0
     assert result["stored_seconds_past_boundary_top5"] == [{"seconds": 3_600, "points": 2}]
     assert result["gap_to_nearest_new_point_s"] == {"median": 3_600, "max": 3_600}
-    assert result["price_vs_new_bucket"] == {
-        "compared": 2,
-        "same_as_containing_bucket": 2,
-        "same_as_next_bucket": 0,
+    assert result["stored_seconds_past_boundary_bands"] == {
+        "on_mark": 0,
+        "1_to_60s": 0,
+        "61s_to_1h": 2,
+        "over_1h": 0,
+    }
+    buckets = result["price_vs_new_bucket"]
+    assert buckets["containing_bucket_present"] == 2
+    assert buckets["same_as_containing_bucket"] == 2
+    assert buckets["next_bucket_present"] == 2
+    assert buckets["same_as_next_bucket"] == 0
+    assert buckets["abs_diff_where_different"] == {"median": None, "p95": None, "max": None}
+
+
+def test_diagnostics_place_unmatched_points_and_measure_differences():
+    old = series(
+        (T0 - 86_400 + 20, 0.30),  # a day before the new series starts
+        (T0 + 20, 0.40),  # matches its bucket
+        (T0 + 43_200 + 20, 0.52),  # differs from its bucket by 0.02
+        (T0 + 5 * 43_200 + 20, 0.60),  # in a hole: no bucket at its mark or the next
+    )
+    new = series((T0, 0.40), (T0 + 43_200, 0.50), (T0 + 8 * 43_200, 0.70))
+    buckets = compare({"a": old}, {"a": new})["price_vs_new_bucket"]
+
+    assert buckets["containing_bucket_present"] == 2
+    assert buckets["same_as_containing_bucket"] == 1
+    assert buckets["abs_diff_where_different"] == {"median": 0.02, "p95": 0.02, "max": 0.02}
+    assert buckets["no_bucket_at_mark_or_next"] == {
+        "before_new_series": 1,
+        "after_new_series": 0,
+        "inside_new_series": 1,
+        "no_new_series": 0,
     }
