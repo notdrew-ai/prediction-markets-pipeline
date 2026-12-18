@@ -1,5 +1,5 @@
 -- Grain: one row per decisively resolved market per horizon (24 hours and 7 days
--- before the close). The forecast is the first outcome's CLOB price at the last
+-- before the close). The forecast is the first outcome's stored price at the last
 -- 12-hour point at least that long before the close. A point more than 12 hours
 -- older than the horizon doesn't count, so every forecast sits between H and
 -- H + 12 hours before the close; a market with no point there has no forecast at

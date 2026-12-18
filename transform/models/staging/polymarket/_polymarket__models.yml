@@ -86,7 +86,9 @@ models:
         description: The CLOB token of the market's first outcome.
         data_tests: [not_null]
       - name: priced_at
-        description: Time of the point, always 00:00 or 12:00 UTC (12-hour fidelity).
+        description: >
+          Time of the point, 12 hours apart. Data API points sit on 00:00 or 12:00 UTC;
+          CLOB-era points sit seconds after (ADR 0009).
         data_tests: [not_null]
       - name: price
         description: The first outcome's price at that time, between 0 and 1.
