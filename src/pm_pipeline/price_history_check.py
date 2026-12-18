@@ -10,8 +10,10 @@ up at offsets of -12 h, 0 and +12 h.
 
 from __future__ import annotations
 
+import bisect
 import json
 import statistics
+from collections import Counter
 from collections.abc import Mapping, Sequence
 from typing import Any
 
@@ -56,14 +58,35 @@ def compare(stored: Mapping[str, Series], fetched: Mapping[str, Series]) -> dict
         offset: {"same_time": 0, "same_price": 0} for offset in OFFSETS_S
     }
     diffs_at_zero: list[float] = []
-    stored_points = fetched_points = aligned_fetched = with_points = 0
+    stored_points = fetched_points = aligned_fetched = with_points = aligned_stored = 0
+    # Diagnostics for when exact timestamps don't line up: where in the 12-hour
+    # day the stored points sit, how far each is from the nearest new point, and
+    # whether its price equals the new bucket that contains it or the next one.
+    stored_offsets: Counter[int] = Counter()
+    nearest_gaps: list[int] = []
+    bucket_match = {"containing": 0, "next": 0, "compared": 0}
     for token, old in stored.items():
         new = {int(point["t"]): float(point["p"]) for point in fetched.get(token) or []}
         with_points += bool(new)
         stored_points += len(old)
         fetched_points += len(new)
         aligned_fetched += sum(1 for t in new if t % 43_200 == 0)
+        new_times = sorted(new)
         for point in old:
+            t = int(point["t"])
+            aligned_stored += t % 43_200 == 0
+            stored_offsets[t % 43_200] += 1
+            if new_times:
+                i = bisect.bisect_left(new_times, t)
+                nearest_gaps.append(
+                    min(abs(new_times[j] - t) for j in (i - 1, i) if 0 <= j < len(new_times))
+                )
+            start = t - t % 43_200
+            if start in new or start + 43_200 in new:
+                bucket_match["compared"] += 1
+                price = float(point["p"])
+                bucket_match["containing"] += abs(new.get(start, -9) - price) <= PRICE_TOLERANCE
+                bucket_match["next"] += abs(new.get(start + 43_200, -9) - price) <= PRICE_TOLERANCE
             for offset in OFFSETS_S:
                 price = new.get(int(point["t"]) + offset)
                 if price is None:
@@ -90,6 +113,21 @@ def compare(stored: Mapping[str, Series], fetched: Mapping[str, Series]) -> dict
                 "same_price_share": share(counts["same_price"]),
             }
             for offset, counts in by_offset.items()
+        },
+        "stored_points_on_12h_boundaries": round(aligned_stored / stored_points, 4)
+        if stored_points
+        else None,
+        "stored_seconds_past_boundary_top5": [
+            {"seconds": offset, "points": n} for offset, n in stored_offsets.most_common(5)
+        ],
+        "gap_to_nearest_new_point_s": {
+            "median": statistics.median(nearest_gaps) if nearest_gaps else None,
+            "max": max(nearest_gaps) if nearest_gaps else None,
+        },
+        "price_vs_new_bucket": {
+            "compared": bucket_match["compared"],
+            "same_as_containing_bucket": bucket_match["containing"],
+            "same_as_next_bucket": bucket_match["next"],
         },
         "abs_price_diff_at_same_time": {
             "median": round(statistics.median(diffs_at_zero), 4) if diffs_at_zero else None,

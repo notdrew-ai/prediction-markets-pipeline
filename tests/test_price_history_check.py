@@ -60,3 +60,19 @@ def test_sample_statement_reads_only_clob_era_rows_with_points():
     assert "limit 300" in sql
     with pytest.raises(ValueError):
         stored_sample_statement("workspace; drop", 10)
+
+
+def test_diagnostics_show_points_that_sit_inside_a_bucket():
+    # Stored points 1 hour past each boundary; the new series is labelled by bucket start.
+    old = series((T0 + 3_600, 0.40), (T0 + 43_200 + 3_600, 0.50))
+    new = series((T0, 0.40), (T0 + 43_200, 0.50), (T0 + 86_400, 0.55))
+    result = compare({"a": old}, {"a": new})
+
+    assert result["stored_points_on_12h_boundaries"] == 0.0
+    assert result["stored_seconds_past_boundary_top5"] == [{"seconds": 3_600, "points": 2}]
+    assert result["gap_to_nearest_new_point_s"] == {"median": 3_600, "max": 3_600}
+    assert result["price_vs_new_bucket"] == {
+        "compared": 2,
+        "same_as_containing_bucket": 2,
+        "same_as_next_bucket": 0,
+    }
