@@ -1,6 +1,6 @@
 # ADR 0006: Forecasts come from CLOB price history, fetched once per resolved market
 
-- **Status:** Accepted (2026-12-08)
+- **Status:** Accepted (2026-12-08). The source changed on 2026-12-17: the CLOB's batch route answers 410 Gone, and price history now comes from the Data API v2 ([ADR 0009](0009-price-history-data-api-v2.md)). The rest of this decision stands.
 - **Decision:** After a market resolves decisively, the pipeline fetches the whole price history of its first outcome token from the CLOB (`POST /batch-prices-history`, points every 12 hours) and stores it in a second raw table, `raw.polymarket_price_history`. Calibration reads forecasts from this history for every market, backfilled or not.
 
 ## Context

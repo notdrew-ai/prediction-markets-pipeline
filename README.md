@@ -9,14 +9,14 @@
 ```mermaid
 flowchart LR
     GAMMA["Polymarket Gamma API<br/>(markets, public)"] -->|"Python ingester<br/>paced, retries + backoff"| RAW[("Raw JSONL.gz<br/>one file per run")]
-    CLOB["Polymarket CLOB API<br/>(price history, public)"] -->|"batch requests,<br/>4 at a time"| RAW
+    PRICES["Polymarket Data API v2<br/>(price history, public)"] -->|"one token per request,<br/>4 at a time"| RAW
     RAW -->|"PUT + COPY INTO"| BRONZE[("Databricks<br/>raw tables")]
     BRONZE -.->|"ids of markets that<br/>left the open set"| REFETCH["Refetch by id<br/>(captures resolutions)"]
     REFETCH --> RAW
     BRONZE --> STG["dbt staging<br/>typed, deduped"]
     STG --> INT["dbt intermediate"]
     INT --> MARTS["dbt marts (star schema)<br/>dim_markets, fct_market_days,<br/>fct_forecasts"]
-    MARTS -.->|"resolved markets<br/>without history"| CLOB
+    MARTS -.->|"resolved markets<br/>without history"| PRICES
     MARTS --> RESULTS["Calibration and Brier score<br/>(saved analyses)"]
     MARTS --> BI["Power BI report<br/>(separate repo)"]
     GHA["GitHub Actions<br/>daily job, backfill, CI"] -.->|orchestrates| GAMMA
@@ -48,7 +48,7 @@ make ci       # everything CI runs: lint, tests, dbt parse
 | Load | `PUT` each file into a Unity Catalog volume, then `COPY INTO` the raw table. The payload stays a JSON string | `COPY INTO` skips files it already loaded, so reruns never duplicate rows; API field changes can't break loading |
 | Refetch | Markets that dropped out of the open snapshot are fetched by id (100 per request) each day until their result is final ([ADR 0004](docs/decisions/0004-resolution-capture.md)) | Captures how each market resolved, which the calibration analysis needs. A missed day catches up the next |
 | Backfill | A one-time pull of markets that closed in the year before the pipeline started, through a separate manual workflow ([ADR 0005](docs/decisions/0005-closed-market-backfill.md)) | Calibration needs many resolved markets; the daily pipeline only sees the ones that close from now on |
-| Price history | Once a market resolves, the whole price history of its first outcome is fetched from the CLOB, 20 markets per request ([ADR 0006](docs/decisions/0006-price-history.md)) | Gives every resolved market a forecast at fixed times before its close, backfilled or not |
+| Price history | Once a market resolves, the whole price history of its first outcome is fetched in 12-hour points ([ADR 0006](docs/decisions/0006-price-history.md)): from the CLOB until it was retired on 2026-12-11, from the Data API v2 since ([ADR 0009](docs/decisions/0009-price-history-data-api-v2.md)) | Gives every resolved market a forecast at fixed times before its close, backfilled or not |
 | Model | dbt staging → intermediate → marts (star schema) | Tested, versioned SQL |
 | Check | dbt tests + source freshness, failed runs open a GitHub issue | Bad data is caught before it reaches a chart |
 | Back up | Each run's raw files are encrypted (GnuPG, AES-256) and kept for 7 days; a later run loads the backups of failed runs ([ADR 0008](docs/decisions/0008-encrypted-raw-backups.md)) | An outage can't lose snapshots that can't be fetched again, and the raw data stays private even in a public repo |

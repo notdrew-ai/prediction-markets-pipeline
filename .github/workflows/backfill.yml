@@ -121,8 +121,8 @@ jobs:
           uv run --no-sync dbt build \
             --project-dir transform --profiles-dir transform --target "$DBT_TARGET"
 
-      # Resolved markets get their first outcome's price history from the CLOB, the
-      # forecast source for calibration (ADR 0006). Reads the work list from
+      # Resolved markets get their first outcome's price history from the Data API v2
+      # (ADR 0009), the forecast source for calibration (ADR 0006). Reads the work list from
       # dim_markets, so it runs after dbt build. Lands in parts of 2,000 markets.
       - name: Fetch price history for resolved markets
         id: history

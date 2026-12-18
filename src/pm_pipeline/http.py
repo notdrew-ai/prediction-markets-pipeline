@@ -61,7 +61,7 @@ class HttpClient:
     """JSON client used by every source module: paced, with retries on transient errors.
 
     Reads only. POST is here because some read endpoints take their arguments in a
-    JSON body (e.g. the CLOB's batch price history); retrying them is safe.
+    JSON body; retrying them is safe.
     """
 
     def __init__(

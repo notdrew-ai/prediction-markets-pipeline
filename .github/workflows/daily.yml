@@ -214,8 +214,8 @@ jobs:
           uv run --no-sync dbt source freshness "${dbt_args[@]}"
           uv run --no-sync dbt build "${dbt_args[@]}"
 
-      # Resolved markets get their first outcome's price history from the CLOB, the
-      # forecast source for calibration (ADR 0006). Reads the work list from
+      # Resolved markets get their first outcome's price history from the Data API v2
+      # (ADR 0009), the forecast source for calibration (ADR 0006). Reads the work list from
       # dim_markets, so it runs after dbt build. Skipped for samples. Lands in
       # parts and starts no new part after 20 minutes; the next run carries on.
       - name: Fetch price history for resolved markets

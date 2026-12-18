@@ -2,7 +2,7 @@
 
 Calibration asks "what did the market say a day (or a week) before it closed?".
 Markets from the closed-market backfill have no daily snapshots, so that answer
-comes from the CLOB price history of each market's first outcome token. This
+comes from the price history of each market's first outcome token (ADR 0006/0009). This
 picks decisively resolved markets from `dim_markets` that have no history yet,
 newest close first, up to a cap per run. Every fetched token is stored, even one
 with no points. An empty answer is final once it was fetched a day or more after

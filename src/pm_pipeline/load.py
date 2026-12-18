@@ -53,7 +53,7 @@ RAW_TABLES = (
     RawTable(
         PRICE_HISTORY_TABLE,
         "prices_history/ingest_date=*/run_id=*.jsonl.gz",
-        "Raw Polymarket CLOB price history: one row per outcome token per fetch.",
+        "Raw Polymarket price history (CLOB, then Data API v2): one row per token per fetch.",
     ),
 )
 IDENTIFIER_RE = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")

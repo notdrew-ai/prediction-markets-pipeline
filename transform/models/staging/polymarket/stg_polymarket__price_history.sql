@@ -1,6 +1,8 @@
--- Grain: one row per outcome token per price point. The CLOB returns points every
--- 12 hours for resolved markets (fidelity_minutes = 720). If a token was fetched
--- more than once, the latest fetch wins.
+-- Grain: one row per outcome token per price point, 12 hours apart for resolved
+-- markets (fidelity_minutes = 720). If a token was fetched more than once, the
+-- latest fetch wins, so one token's series comes from one source: the CLOB, whose
+-- points sit seconds after each 12-hour mark, or the Data API v2, whose points sit
+-- on it (ADR 0009).
 
 with
 
