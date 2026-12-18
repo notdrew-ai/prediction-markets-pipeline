@@ -1,0 +1,59 @@
+name: Check price history (Data API v2)
+
+# Before the daily job trusts the Data API's price history (ADR 0009), compare it
+# with the CLOB history already stored: same timestamps, same prices? Runs on the
+# pull request that changes the source or this check, and by hand. Prints one JSON
+# summary; read-only (a sample query plus public API requests).
+on:
+  pull_request:
+    paths:
+      - .github/workflows/check-price-history.yml
+      - src/pm_pipeline/sources/data_api.py
+      - src/pm_pipeline/price_history_check.py
+  workflow_dispatch:
+    inputs:
+      sample:
+        description: "Tokens to compare (1 to 2,000)"
+        required: true
+        default: "300"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: check-price-history
+  cancel-in-progress: false
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    env:
+      SAMPLE: ${{ inputs.sample || '300' }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
+
+      - name: Install the pipeline
+        run: uv sync --frozen --no-default-groups
+
+      - name: Compare v2 with the stored CLOB history
+        env:
+          DATABRICKS_HOST: ${{ secrets.DATABRICKS_HOST }}
+          DATABRICKS_HTTP_PATH: ${{ secrets.DATABRICKS_HTTP_PATH }}
+          DATABRICKS_TOKEN: ${{ secrets.DATABRICKS_TOKEN }}
+        run: |
+          [[ "$SAMPLE" =~ ^[0-9]+$ ]] || { echo "::error::sample must be a whole number"; exit 1; }
+          {
+            echo '### Data API v2 vs stored CLOB history'
+            echo '```json'
+            uv run --no-sync pm-pipeline check price-history-v2 --sample "$SAMPLE" | python3 -m json.tool
+            echo '```'
+          } | tee -a "$GITHUB_STEP_SUMMARY"

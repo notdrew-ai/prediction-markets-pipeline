@@ -73,7 +73,7 @@ models:
 
   - name: stg_polymarket__price_history
     description: >
-      One row per outcome token per price point from the CLOB price history,
+      One row per outcome token per price point from the stored price history,
       12 hours apart for resolved markets. The latest fetch of a token wins.
     columns:
       - name: price_point_id

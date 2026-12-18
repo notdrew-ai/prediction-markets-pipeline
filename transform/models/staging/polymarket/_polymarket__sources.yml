@@ -41,7 +41,8 @@ sources:
         identifier: polymarket_price_history
         description: >
           One row per outcome token per fetch: `payload` holds market_id, token_id,
-          fidelity_minutes and the token's whole price history from the CLOB.
+          fidelity_minutes and the token's whole price history in 12-hour points
+          (from the CLOB until 2026-12-11, from the Data API v2 since; ADR 0009).
           Fetched only when markets resolve, so it has no freshness check.
         config:
           freshness: null

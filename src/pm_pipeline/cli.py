@@ -84,7 +84,7 @@ def build_parser() -> argparse.ArgumentParser:
 
     history = datasets.add_parser(
         "polymarket-price-history",
-        help="Fetch the CLOB price history of resolved markets that don't have it yet",
+        help="Fetch the price history (Data API v2) of resolved markets that don't have it yet",
     )
     history.add_argument(
         "--marts-schema",
@@ -126,6 +126,11 @@ def build_parser() -> argparse.ArgumentParser:
     check = commands.add_parser("check", help="Test the warehouse connection")
     check_targets = check.add_subparsers(dest="target", required=True)
     check_targets.add_parser("databricks", help="Connect and show the default catalog/schema")
+    v2_check = check_targets.add_parser(
+        "price-history-v2",
+        help="Compare Data API v2 price history with the stored CLOB history (ADR 0009)",
+    )
+    v2_check.add_argument("--sample", type=int, default=300, help="Tokens to compare")
 
     load = commands.add_parser("load", help="Load landed files into the warehouse")
     targets = load.add_subparsers(dest="target", required=True)
@@ -193,6 +198,40 @@ def check_databricks(settings: Settings) -> dict[str, Any]:
         "target": "databricks",
         "connected": True,
         **info,
+        "duration_s": round(time.monotonic() - started, 2),
+    }
+
+
+def check_price_history_v2(args: argparse.Namespace, settings: Settings) -> dict[str, Any]:
+    """Fetch a sample of stored tokens from the Data API and compare (ADR 0009)."""
+    from pm_pipeline.load import Warehouse
+    from pm_pipeline.price_history_check import compare, parse_stored, stored_sample_statement
+    from pm_pipeline.sources.data_api import HistoryStats, fetch_token_history
+
+    started = time.monotonic()
+    with open_databricks(settings) as connection:
+        result = Warehouse(connection).query(
+            stored_sample_statement(settings.databricks_catalog, args.sample)
+        )
+    stored = parse_stored(result.rows)
+    stats = HistoryStats()
+    with HttpClient(
+        settings.polymarket_data_url,
+        timeout_s=settings.http_timeout_s,
+        max_attempts=settings.http_max_attempts,
+        min_interval_s=settings.data_api_min_interval_s,
+        user_agent=settings.user_agent,
+    ) as client:
+        fetched = {token: fetch_token_history(client, token, stats) for token in stored}
+        requests, retries = client.request_count, client.retry_count
+    return {
+        "check": "price-history-v2",
+        **compare(stored, fetched),
+        "exact_points_dropped": stats.exact_points_dropped,
+        "other_widths_dropped": stats.other_widths_dropped,
+        "not_found": stats.not_found,
+        "http_requests": requests,
+        "http_retries": retries,
         "duration_s": round(time.monotonic() - started, 2),
     }
 
@@ -350,8 +389,9 @@ def ingest_polymarket_price_history(args: argparse.Namespace, settings: Settings
         fetch_in_parts,
         find_pending_tokens,
     )
-    from pm_pipeline.sources.clob import (
-        DEFAULT_FIDELITY_MINUTES,
+    from pm_pipeline.sources.data_api import (
+        BUCKET_SECONDS,
+        PRICES_HISTORY_PATH,
         HistoryStats,
         iter_price_histories,
     )
@@ -382,10 +422,10 @@ def ingest_polymarket_price_history(args: argparse.Namespace, settings: Settings
     stats = HistoryStats()
     budget_s = None if args.time_budget_minutes is None else args.time_budget_minutes * 60
     with HttpClient(
-        settings.polymarket_clob_url,
+        settings.polymarket_data_url,
         timeout_s=settings.http_timeout_s,
         max_attempts=settings.http_max_attempts,
-        min_interval_s=settings.clob_min_interval_s,
+        min_interval_s=settings.data_api_min_interval_s,
         user_agent=settings.user_agent,
     ) as client:
 
@@ -398,8 +438,9 @@ def ingest_polymarket_price_history(args: argparse.Namespace, settings: Settings
                 run_id=run_id,
                 ingested_at=ingested_at,
                 request_params={
+                    "api": f"data-api{PRICES_HISTORY_PATH}",
                     "interval": "max",
-                    "fidelity_minutes": DEFAULT_FIDELITY_MINUTES,
+                    "bucket_seconds": BUCKET_SECONDS,
                     "marts_schema": args.marts_schema,
                 },
                 part=part,
@@ -426,6 +467,9 @@ def ingest_polymarket_price_history(args: argparse.Namespace, settings: Settings
             "records": sum(part.records for part in outcome.parts),
             "with_points": stats.with_points,
             "points": stats.points,
+            "exact_points_dropped": stats.exact_points_dropped,
+            "other_widths_dropped": stats.other_widths_dropped,
+            "not_found": stats.not_found,
             "left_for_next_run": len(pending.markets) - outcome.markets_done,
             "http_requests": client.request_count,
             "http_retries": client.retry_count,
@@ -484,6 +528,9 @@ def main(argv: list[str] | None = None) -> int:
         return 0
     if args.command == "check" and args.target == "databricks":
         print(json.dumps(check_databricks(settings)))
+        return 0
+    if args.command == "check" and args.target == "price-history-v2":
+        print(json.dumps(check_price_history_v2(args, settings)))
         return 0
     if args.command == "load" and args.target == "databricks":
         summary = load_databricks(settings)

@@ -76,12 +76,18 @@ def test_price_history_step_lands_one_record_per_market(tmp_path, monkeypatch):
         [(PENDING, (["market_id", "token"], [["12", OUTCOME_ASSET_ID], ["34", "777"]]))]
     )
 
-    histories = {OUTCOME_ASSET_ID: [{"t": 1_764_000_000, "p": 0.61}], "777": []}
+    histories = {
+        OUTCOME_ASSET_ID: [
+            {"timestamp": 1_764_000_000, "price": 0.61, "resolution_seconds": 43_200},
+            {"timestamp": 1_764_010_000, "price": 1.0, "resolution_seconds": 0},  # settlement
+        ],
+        "777": [],
+    }
 
     def handler(request: httpx.Request) -> httpx.Response:
-        assert request.url.path == "/batch-prices-history"
-        asked = json.loads(request.content)["markets"]
-        return httpx.Response(200, json={"history": {token: histories[token] for token in asked}})
+        assert request.url.path == "/v2/prices-history"
+        points = histories[request.url.params["token_id"]]
+        return httpx.Response(200, json={"data": points, "pagination": {"has_more": False}})
 
     monkeypatch.setattr(cli, "open_databricks", lambda settings: connection)
     monkeypatch.setattr(
@@ -100,6 +106,7 @@ def test_price_history_step_lands_one_record_per_market(tmp_path, monkeypatch):
 
     assert summary["endpoint"] == "prices_history"
     assert (summary["pending"], summary["records"], summary["with_points"]) == (2, 2, 1)
+    assert summary["exact_points_dropped"] == 1
     assert (summary["parts"], summary["left_for_next_run"]) == (2, 0)
     assert any(s.startswith("CREATE TABLE IF NOT EXISTS") for s in connection.executed)
     payloads = []
