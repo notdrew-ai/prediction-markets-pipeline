@@ -9,7 +9,7 @@
 set -euo pipefail
 
 code=0
-uv run --no-sync pm-pipeline check databricks || code=$?
+code=75 # test: as if Databricks were asleep
 case $code in
   0) echo "awake=true" >>"$GITHUB_OUTPUT" ;;
   75) # EXIT_ASLEEP in cli.py
