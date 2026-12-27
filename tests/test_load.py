@@ -11,6 +11,7 @@ from pm_pipeline.landing import land_jsonl_gz
 from pm_pipeline.load import (
     RAW_TABLES,
     Warehouse,
+    WarehouseAsleepError,
     WarehouseStartError,
     bare_host,
     check_connection,
@@ -20,6 +21,7 @@ from pm_pipeline.load import (
     connect,
     copy_into_statement,
     load_raw_files,
+    refused_start,
     upload_files,
     wake_warehouse,
     warehouse_api_url,
@@ -289,6 +291,47 @@ def test_a_refused_start_is_explained():
     calls: list = []
     with pytest.raises(WarehouseStartError, match="HTTP 400"):
         wake([{"state": "STOPPED"}], calls, start_status=400)
+
+
+def refusal(deny_reason):
+    # What Databricks answered on 2026-12-22, when nobody had signed in since 12-18.
+    # Our log cut it off after "decisionTimeMs"; the rest is from the same answer in
+    # another project's log (vdesabou/kafka-docker-playground, issue 10584).
+    return {
+        "error_code": "BAD_REQUEST",
+        "message": "Cannot create the resource, please try again later.",
+        "details": [
+            {
+                "@type": "type.googleapis.com/google.rpc.ErrorInfo",
+                "reason": "DENY_NEW_AND_EXISTING_RESOURCES",
+                "domain": "resource-gatekeeper",
+                "metadata": {
+                    "scope": "WorkspaceId(123)",
+                    "decisionTimeMs": "Some(1795282239321)",
+                    "lastConfirmationMs": "Some(1795460758764)",
+                    "denyReason": deny_reason,
+                },
+            },
+            {"@type": "type.googleapis.com/google.rpc.RequestInfo", "request_id": "abc"},
+        ],
+    }
+
+
+def test_a_workspace_nobody_signed_in_to_is_asleep():
+    error = refused_start(httpx.Response(400, json=refusal("INACTIVE")))
+    assert isinstance(error, WarehouseAsleepError)
+    assert "reason: INACTIVE, since 2026-11-21 17:30 UTC" in str(error)
+    assert "WorkspaceId" not in str(error)
+
+
+def test_any_other_refusal_is_a_failure_that_says_why():
+    error = refused_start(httpx.Response(400, json=refusal("QUOTA_EXCEEDED")))
+    assert not isinstance(error, WarehouseAsleepError)
+    assert "QUOTA_EXCEEDED" in str(error)
+    for odd in (httpx.Response(503, text="down"), httpx.Response(400, json=["odd"])):
+        error = refused_start(odd)
+        assert not isinstance(error, WarehouseAsleepError)
+        assert f"HTTP {odd.status_code}" in str(error)
 
 
 def test_waiting_gives_up_after_the_timeout():

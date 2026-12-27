@@ -22,6 +22,7 @@ import logging
 import re
 import time
 from dataclasses import dataclass, field
+from datetime import UTC, datetime
 from pathlib import Path, PurePosixPath
 from typing import Any
 
@@ -223,6 +224,15 @@ class WarehouseStartError(RuntimeError):
     """The SQL warehouse didn't reach RUNNING. The message carries Databricks' reason."""
 
 
+class WarehouseAsleepError(WarehouseStartError):
+    """Databricks has paused the workspace because nobody signed in for a few days.
+
+    Free Edition does this about four days after the last sign-in, and the pipeline's
+    own daily queries don't count. Only a person signing in ends it, so this isn't a
+    failure to retry or to fix: the run saves its data and waits (ADR 0010).
+    """
+
+
 @dataclass(frozen=True)
 class WarehouseState:
     state: str
@@ -243,6 +253,32 @@ def describe_health(body: dict[str, Any]) -> str | None:
     reason = health.get("failure_reason") or {}
     parts = [health.get("status"), health.get("summary"), reason.get("code")]
     return " | ".join(str(part) for part in parts if part) or None
+
+
+def refused_start(response: httpx.Response) -> WarehouseStartError:
+    """The error for a start that Databricks refused, with the reason it gave.
+
+    The sentence people see ("Cannot create the resource, please try again later") is
+    the same for every cause. The cause is in the details behind it: `denyReason` is
+    INACTIVE for a workspace that's paused because nobody signed in.
+    """
+    message, reason, since = response.text[:300], None, ""
+    try:
+        body = response.json()
+        message = str(body.get("message") or message)
+        for detail in body.get("details") or []:
+            facts = detail.get("metadata") or {}
+            reason = reason or facts.get("denyReason") or detail.get("reason")
+            if decided := re.search(r"\d{13}", str(facts.get("decisionTimeMs"))):
+                when = datetime.fromtimestamp(int(decided[0]) / 1000, UTC)
+                since = f", since {when:%Y-%m-%d %H:%M} UTC"
+    except (ValueError, AttributeError):  # not JSON, or not in the shape we know
+        pass
+    kind = WarehouseAsleepError if reason == "INACTIVE" else WarehouseStartError
+    return kind(
+        f"Databricks refused to start the warehouse (HTTP {response.status_code}, "
+        f"reason: {reason or 'none given'}{since}): {message}"
+    )
 
 
 def wake_warehouse(
@@ -282,10 +318,7 @@ def wake_warehouse(
                 if start_requested_at is None:
                     start = client.post(f"{url}/start")
                     if start.status_code >= 400:
-                        raise WarehouseStartError(
-                            "Databricks refused to start the warehouse "
-                            f"(HTTP {start.status_code}): {start.text[:300]}"
-                        )
+                        raise refused_start(start)
                     start_requested_at = clock()
                 elif clock() - start_requested_at > 60:
                     raise WarehouseStartError(

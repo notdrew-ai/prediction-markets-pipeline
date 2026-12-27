@@ -10,6 +10,7 @@
     pm-pipeline load databricks                            # PUT into volume + COPY INTO
     pm-pipeline backup seal --out backup/raw.tar.gpg       # encrypt data/raw (ADR 0008)
     pm-pipeline backup open --bundle F --dest DIR          # decrypt and unpack a backup
+    pm-pipeline backup waiting --branch main < artifacts   # copies not loaded yet (ADR 0010)
 
 Logs go to stderr. One JSON summary line goes to stdout, so the scheduler can
 keep a run log (pages, records, retries, duration). README metrics come from
@@ -31,7 +32,14 @@ from typing import Any
 
 import httpx
 
-from pm_pipeline.backup import PASSPHRASE_ENV, BackupError, SealResult, open_backup, seal
+from pm_pipeline.backup import (
+    PASSPHRASE_ENV,
+    BackupError,
+    SealResult,
+    open_backup,
+    seal,
+    waiting,
+)
 from pm_pipeline.config import Settings
 from pm_pipeline.http import HttpClient
 from pm_pipeline.landing import LandingResult, land_jsonl_gz, new_run_id
@@ -44,6 +52,11 @@ from pm_pipeline.sources.polymarket import (
 )
 
 log = logging.getLogger("pm_pipeline")
+
+# What `check databricks` exits with when the workspace is paused (ADR 0010). It's
+# the "try again later" code of the old Unix mailers (EX_TEMPFAIL in sysexits.h),
+# so a workflow can tell a pause (75) from a broken connection (1).
+EXIT_ASLEEP = 75
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -149,6 +162,12 @@ def build_parser() -> argparse.ArgumentParser:
     open_cmd = actions.add_parser("open", help="Decrypt a sealed file and unpack it")
     open_cmd.add_argument("--bundle", type=Path, required=True, help="The sealed file")
     open_cmd.add_argument("--dest", type=Path, required=True, help="Folder to unpack into")
+    waiting_cmd = actions.add_parser(
+        "waiting",
+        help="Read GitHub's list of artifacts from stdin (one JSON object a line) and "
+        "print the names of the copies that aren't loaded yet, oldest first",
+    )
+    waiting_cmd.add_argument("--branch", required=True, help="Only copies made on this branch")
     return parser
 
 
@@ -527,7 +546,13 @@ def main(argv: list[str] | None = None) -> int:
             print("\n".join(profile_file(path).lines()))
         return 0
     if args.command == "check" and args.target == "databricks":
-        print(json.dumps(check_databricks(settings)))
+        from pm_pipeline.load import WarehouseAsleepError
+
+        try:
+            print(json.dumps(check_databricks(settings)))
+        except WarehouseAsleepError as exc:
+            log.warning("%s", exc)
+            return EXIT_ASLEEP
         return 0
     if args.command == "check" and args.target == "price-history-v2":
         print(json.dumps(check_price_history_v2(args, settings)))
@@ -536,6 +561,11 @@ def main(argv: list[str] | None = None) -> int:
         summary = load_databricks(settings)
         log.info("Loaded %s new rows", summary["rows_inserted"])
         print(json.dumps(summary))
+        return 0
+    if args.command == "backup" and args.action == "waiting":
+        artifacts = (json.loads(line) for line in sys.stdin if line.strip())
+        for name in waiting(artifacts, args.branch):
+            print(name)
         return 0
     if args.command == "backup":
         # Read here, not in Settings, so the passphrase can't end up in a printed repr.

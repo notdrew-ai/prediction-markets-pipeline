@@ -27,5 +27,5 @@ $0 with no credit card, still running in 6 months, works with dbt, and connects 
 - Ingestion runs in GitHub Actions, not inside Databricks, which sidesteps the outbound-internet restriction.
 - Auth starts with a personal access token stored as a GitHub Actions secret. Moving to OAuth machine-to-machine is a "next step".
 - No B-tree indexes, so the query-tuning write-up uses Databricks levers: query rewrites, clustering and file pruning, measured from the query profile.
-- The daily job keeps the account active.
+- ~~The daily job keeps the account active.~~ It doesn't: only a person signing in counts, and the workspace is paused about four days after the last time ([ADR 0010](0010-when-databricks-sleeps.md)).
 - Fallback: MotherDuck. Most staging SQL would need small dialect edits (JSON functions).
