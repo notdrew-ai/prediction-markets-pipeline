@@ -45,6 +45,8 @@ jobs:
     timeout-minutes: 15
     env:
       DBT_TARGET: ${{ github.event_name == 'pull_request' && 'ci' || inputs.target || 'prod' }}
+    outputs:
+      awake: ${{ steps.databricks.outputs.awake }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -55,8 +57,17 @@ jobs:
       - name: Install dbt
         run: uv sync --frozen --no-default-groups --group transform
 
+      - name: Check the Databricks connection
+        id: databricks
+        env:
+          DATABRICKS_HOST: ${{ secrets.DATABRICKS_HOST }}
+          DATABRICKS_HTTP_PATH: ${{ secrets.DATABRICKS_HTTP_PATH }}
+          DATABRICKS_TOKEN: ${{ secrets.DATABRICKS_TOKEN }}
+        run: bash .github/scripts/awake.sh "The docs site stays as it is until next week."
+
       # Reads the warehouse's catalog (column types, row counts), never table rows.
       - name: Generate the docs site
+        if: steps.databricks.outputs.awake == 'true'
         env:
           DATABRICKS_HOST: ${{ secrets.DATABRICKS_HOST }}
           DATABRICKS_HTTP_PATH: ${{ secrets.DATABRICKS_HTTP_PATH }}
@@ -70,6 +81,7 @@ jobs:
       # The site is public, so prove it carries none of the connection settings
       # (the host with or without https://, the SQL path, the token).
       - name: Check the site holds no connection settings
+        if: steps.databricks.outputs.awake == 'true'
         env:
           DATABRICKS_HOST: ${{ secrets.DATABRICKS_HOST }}
           DATABRICKS_HTTP_PATH: ${{ secrets.DATABRICKS_HTTP_PATH }}
@@ -91,7 +103,7 @@ jobs:
           cp transform/target/static_index.html site/index.html
 
       - name: Keep a branch build for 7 days (to look at before merging)
-        if: env.DBT_TARGET == 'ci'
+        if: steps.databricks.outputs.awake == 'true' && env.DBT_TARGET == 'ci'
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: dbt-docs-ci
@@ -100,14 +112,16 @@ jobs:
           if-no-files-found: error
 
       - name: Package the site for GitHub Pages
-        if: github.ref == 'refs/heads/main' && env.DBT_TARGET == 'prod'
+        if: steps.databricks.outputs.awake == 'true' && github.ref == 'refs/heads/main' && env.DBT_TARGET == 'prod'
         uses: actions/upload-pages-artifact@fc324d3547104276b827a68afc52ff2a11cc49c9 # v5.0.0
         with:
           path: site
 
   publish:
     needs: build
-    if: github.ref == 'refs/heads/main' && (github.event_name != 'workflow_dispatch' || inputs.target == 'prod')
+    if: >-
+      needs.build.outputs.awake == 'true' && github.ref == 'refs/heads/main'
+      && (github.event_name != 'workflow_dispatch' || inputs.target == 'prod')
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:

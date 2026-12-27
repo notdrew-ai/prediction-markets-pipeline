@@ -1,6 +1,6 @@
 # ADR 0008: Encrypt the daily job's raw-file backups
 
-- **Status:** Accepted (2026-12-09)
+- **Status:** Accepted (2026-12-09). [ADR 0010](0010-when-databricks-sleeps.md) changed the copies' names, how long they stay (30 days if they aren't loaded yet) and which ones a run loads.
 - **Decision:** Every daily run packs its raw files into one tar archive, encrypts it with GnuPG (AES-256) under a passphrase kept only in the `RAW_BACKUP_PASSPHRASE` repository secret, and keeps that file as a 7-day run artifact. Nothing from `data/raw` is ever uploaded as is. The recovery step decrypts the backups of recent failed runs and loads them.
 
 ## Context

@@ -50,8 +50,8 @@ make ci       # everything CI runs: lint, tests, dbt parse
 | Backfill | A one-time pull of markets that closed in the year before the pipeline started, through a separate manual workflow ([ADR 0005](docs/decisions/0005-closed-market-backfill.md)) | Calibration needs many resolved markets; the daily pipeline only sees the ones that close from now on |
 | Price history | Once a market resolves, the whole price history of its first outcome is fetched in 12-hour points ([ADR 0006](docs/decisions/0006-price-history.md)): from the CLOB until it was retired on 2026-12-11, from the Data API v2 since ([ADR 0009](docs/decisions/0009-price-history-data-api-v2.md)) | Gives every resolved market a forecast at fixed times before its close, backfilled or not |
 | Model | dbt staging → intermediate → marts (star schema) | Tested, versioned SQL |
-| Check | dbt tests + source freshness, failed runs open a GitHub issue | Bad data is caught before it reaches a chart |
-| Back up | Each run's raw files are encrypted (GnuPG, AES-256) and kept for 7 days; a later run loads the backups of failed runs ([ADR 0008](docs/decisions/0008-encrypted-raw-backups.md)) | An outage can't lose snapshots that can't be fetched again, and the raw data stays private even in a public repo |
+| Check | dbt tests + source freshness. A failed run opens a GitHub issue, and the run that has caught up closes it | Bad data is caught before it reaches a chart |
+| Back up | Each run's raw files are encrypted (GnuPG, AES-256) and kept: 7 days once they're loaded, 30 if they aren't, and the next run that can loads them ([ADR 0008](docs/decisions/0008-encrypted-raw-backups.md), [ADR 0010](docs/decisions/0010-when-databricks-sleeps.md)) | An outage can't lose snapshots that can't be fetched again, and the raw data stays private even in a public repo |
 
 ## Data model and lineage
 
@@ -59,7 +59,7 @@ Star schema: `dim_markets` (one row per market) with two facts, `fct_market_days
 
 ## Tests and data quality
 
-- **Unit tests:** retry/backoff policy, keyset pagination, landing (layout, reruns, no partial files on failure), loader statements, lookups by id, which markets get refetched and when a result counts as final, encrypted backups (round trip, wrong passphrase, a changed file, unsafe paths). No network.
+- **Unit tests:** retry/backoff policy, keyset pagination, landing (layout, reruns, no partial files on failure), loader statements, lookups by id, which markets get refetched and when a result counts as final, encrypted backups (round trip, wrong passphrase, a changed file, unsafe paths), which saved copies are still waiting, telling a paused warehouse from a broken one, and the daily job's shell scripts. No network.
 - **dbt tests:** every model's grain (`unique` + `not_null` on its key), required fields, accepted values, relationships (every fact row has its market), source freshness, at-least-99.9%-filled tests for fields the API sometimes leaves out, and singular tests (every close time parses; every forecast sits inside its horizon).
 - **CI on every PR:** ruff, sqlfluff, YAML checks, full-history secret scan, pytest, `dbt parse`.
 
@@ -102,12 +102,12 @@ _Measured on 2026-12-09 on the production models, after the price-history backfi
 ## Tradeoffs and what I'd do next
 
 - Raw payloads are kept as JSON strings, so an upstream field change can't break loading. Cost: parsing happens in SQL.
-- Databricks Free Edition: real lakehouse tooling at $0, but no SLA and a fair-use compute quota. See [ADR 0002](docs/decisions/0002-warehouse.md).
+- Databricks Free Edition: real lakehouse tooling at $0, but no SLA and a fair-use compute quota. See [ADR 0002](docs/decisions/0002-warehouse.md). It also pauses a workspace nobody has signed in to for about four days. The daily run then saves its data, opens one issue, and a later run loads what was saved ([ADR 0010](docs/decisions/0010-when-databricks-sleeps.md)).
 - GitHub turns off scheduled workflows in a public repo after 60 days without activity. A twice-monthly job re-enables them through the API, which restarts the count, instead of making dummy commits.
 
 ## Data source and terms
 
-- Source: Polymarket's public, read-only APIs, used for personal, non-commercial analysis. Only aggregates and small samples are published; raw pulls are never committed, and the daily job's 7-day backups of them are encrypted; no wallet-level or trader-level data is stored. See [ADR 0001](docs/decisions/0001-data-source.md).
+- Source: Polymarket's public, read-only APIs, used for personal, non-commercial analysis. Only aggregates and small samples are published; raw pulls are never committed, and the daily job's backups of them are encrypted; no wallet-level or trader-level data is stored. See [ADR 0001](docs/decisions/0001-data-source.md).
 - Not affiliated with or endorsed by Polymarket. Nothing here is trading advice.
 
 ## How I built this

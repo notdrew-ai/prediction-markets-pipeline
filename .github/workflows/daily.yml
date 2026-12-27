@@ -7,7 +7,8 @@ on:
     # 11:17 UTC daily, off the top of the hour when GitHub's scheduler is busiest.
     # GitHub can start scheduled runs hours late or drop them (it skipped 12-01 and
     # ran 12-02 at 09:03), so 17:17 UTC is a backup. The gate job skips whichever
-    # fires after the day's full run has already succeeded.
+    # fires after the day's full run has already succeeded. A run that found
+    # Databricks asleep and saved the day's data counts as that run (ADR 0010).
     - cron: "17 11 * * *"
     - cron: "17 17 * * *"
   workflow_dispatch:
@@ -108,71 +109,87 @@ jobs:
       - name: Profile the open-market snapshot (fields, types, formats)
         run: uv run --no-sync pm-pipeline profile data/raw/polymarket/markets_open
 
+      # If Databricks is asleep, the run saves its data and skips what needs the
+      # warehouse, and a later run catches up (ADR 0010).
       # Secrets are handed only to the steps that need them (not the API pull).
       - name: Check the Databricks connection
+        id: databricks
         env:
           DATABRICKS_HOST: ${{ secrets.DATABRICKS_HOST }}
           DATABRICKS_HTTP_PATH: ${{ secrets.DATABRICKS_HTTP_PATH }}
           DATABRICKS_TOKEN: ${{ secrets.DATABRICKS_TOKEN }}
-        run: uv run --no-sync pm-pipeline check databricks
+        run: bash .github/scripts/awake.sh "This run saves its data and loads nothing."
 
-      # Every run saves an encrypted backup of its raw files (see the end of the job).
-      # Load those from failed runs of the last 7 days, so an outage after the API
-      # pull doesn't lose snapshots that can't be fetched again. Best effort: it
-      # never fails the run. COPY INTO skips anything already loaded. A sample run
-      # only recovers the run named in recover_run_id (that's how this is tested).
-      - name: Recover raw files saved by recent failed runs
-        if: env.MAX_PAGES == '' || env.RECOVER_RUN_ID != ''
+      # Every run saves an encrypted copy of its raw files (see the end of the job).
+      # Fetch the ones that aren't loaded yet, so a pause or an outage never loses
+      # snapshots that can't be fetched again. A copy that can't be fetched or opened
+      # doesn't stop the run, but the next run then tries all of them again. COPY INTO
+      # skips anything already loaded. A sample run only takes the run named in
+      # recover_run_id.
+      - name: Fetch the saved copies that aren't loaded yet
+        id: copies
+        if: steps.databricks.outputs.awake == 'true' && (env.MAX_PAGES == '' || env.RECOVER_RUN_ID != '')
         env:
           GH_TOKEN: ${{ github.token }}
           RAW_BACKUP_PASSPHRASE: ${{ secrets.RAW_BACKUP_PASSPHRASE }}
         run: |
-          ids=""
+          names="" left_behind=0
           if [ -z "$MAX_PAGES" ]; then
-            since=$(date -u -d '7 days ago' +%F)
-            ids=$(gh api \
-              "repos/$GITHUB_REPOSITORY/actions/workflows/daily.yml/runs?branch=main&status=failure&created=%3E%3D$since&per_page=100" \
-              --jq '.workflow_runs[].id') || ids=""
+            names=$(gh api --paginate "repos/$GITHUB_REPOSITORY/actions/artifacts?per_page=100" --jq '.artifacts[]' \
+              | uv run --no-sync pm-pipeline backup waiting --branch "$GITHUB_REF_NAME") || {
+              echo "::warning::Couldn't list the saved copies. The next run tries again."
+              names="" left_behind=1
+            }
           fi
-          if [[ "$RECOVER_RUN_ID" =~ ^[0-9]+$ ]]; then ids="$ids $RECOVER_RUN_ID"; fi
-          # Kept apart from data/raw so this run's own backup doesn't copy them again.
-          for id in $ids; do
+          if [[ "$RECOVER_RUN_ID" =~ ^[0-9]+$ ]]; then
+            names="$names $(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$RECOVER_RUN_ID/artifacts" \
+              --jq '.artifacts[] | select(.expired | not) | .name')"
+          fi
+          # Kept apart from data/raw so this run's own copy doesn't hold them again.
+          for name in $names; do
+            id="${name##*-}"
             dir="data/recovered/$id"
-            if ! gh run download "$id" --repo "$GITHUB_REPOSITORY" --name "raw-$id" --dir "$dir"; then
-              echo "No saved raw files for run $id (none uploaded, or expired)."
-              continue
-            fi
-            # Backups made before ADR 0008 are plain files and need no opening.
-            if [ -f "$dir/raw.tar.gpg" ]; then
-              if ! uv run --no-sync pm-pipeline backup open --bundle "$dir/raw.tar.gpg" --dest "$dir"; then
-                echo "::warning::Couldn't open the backup from run $id (passphrase missing or changed, or the file is damaged). Skipping it."
-                rm -rf "$dir"
-                continue
-              fi
+            if gh run download "$id" --repo "$GITHUB_REPOSITORY" --name "$name" --dir "$dir" \
+              && uv run --no-sync pm-pipeline backup open --bundle "$dir/raw.tar.gpg" --dest "$dir"; then
               rm "$dir/raw.tar.gpg"
+              echo "Fetched the copy saved by run $id:"
+              find "$dir" -name '*.jsonl.gz' -printf '  %P\n'
+            else
+              echo "::warning::Couldn't fetch or open the copy saved by run $id. The next run tries again."
+              rm -rf "$dir"
+              left_behind=$((left_behind + 1))
             fi
-            echo "Recovered raw files from run $id:"
-            find "$dir" -name '*.jsonl.gz' -printf '  %P\n'
           done
+          echo "left_behind=$left_behind" >> "$GITHUB_OUTPUT"
 
       - name: Load into Databricks (PUT into volume + COPY INTO)
+        id: load
+        if: steps.databricks.outputs.awake == 'true'
         env:
           DATABRICKS_HOST: ${{ secrets.DATABRICKS_HOST }}
           DATABRICKS_HTTP_PATH: ${{ secrets.DATABRICKS_HTTP_PATH }}
           DATABRICKS_TOKEN: ${{ secrets.DATABRICKS_TOKEN }}
+          LEFT_BEHIND: ${{ steps.copies.outputs.left_behind }}
         run: |
           uv run --no-sync pm-pipeline load databricks | tee -a run-log.jsonl
-          # Recovered files keep their original paths (ingest_date=…/run_id=…).
+          # The copies keep their original paths (ingest_date=…/run_id=…).
+          copies=0
           for dir in data/recovered/*/; do
             [ -d "$dir" ] || continue
             RAW_DIR="$dir" uv run --no-sync pm-pipeline load databricks | tee -a run-log.jsonl
+            copies=$((copies + 1))
           done
+          echo "copies=$copies" >> "$GITHUB_OUTPUT"
+          # Only a full run that left nothing behind may call its copy "loaded".
+          if [ -z "$MAX_PAGES" ] && [ "$LEFT_BEHIND" = 0 ]; then
+            echo "caught_up=true" >> "$GITHUB_OUTPUT"
+          fi
 
       # Needs the open snapshot loaded first: the warehouse says which markets were
       # open before but aren't now. Skipped for samples (max_pages), where every
       # market outside the sample would look closed.
       - name: Refetch markets that left the open set (resolution capture)
-        if: env.MAX_PAGES == ''
+        if: steps.databricks.outputs.awake == 'true' && env.MAX_PAGES == ''
         env:
           DATABRICKS_HOST: ${{ secrets.DATABRICKS_HOST }}
           DATABRICKS_HTTP_PATH: ${{ secrets.DATABRICKS_HTTP_PATH }}
@@ -183,7 +200,7 @@ jobs:
             | tee -a run-log.jsonl
 
       - name: Profile and load the refetched markets
-        if: env.MAX_PAGES == ''
+        if: steps.databricks.outputs.awake == 'true' && env.MAX_PAGES == ''
         env:
           DATABRICKS_HOST: ${{ secrets.DATABRICKS_HOST }}
           DATABRICKS_HTTP_PATH: ${{ secrets.DATABRICKS_HTTP_PATH }}
@@ -199,9 +216,11 @@ jobs:
           fi
 
       - name: Install dbt
+        if: steps.databricks.outputs.awake == 'true'
         run: uv sync --frozen --no-default-groups --group transform
 
       - name: Source freshness, then dbt build (models + tests)
+        if: steps.databricks.outputs.awake == 'true'
         env:
           DATABRICKS_HOST: ${{ secrets.DATABRICKS_HOST }}
           DATABRICKS_HTTP_PATH: ${{ secrets.DATABRICKS_HTTP_PATH }}
@@ -220,7 +239,7 @@ jobs:
       # parts and starts no new part after 20 minutes; the next run carries on.
       - name: Fetch price history for resolved markets
         id: history
-        if: env.MAX_PAGES == ''
+        if: steps.databricks.outputs.awake == 'true' && env.MAX_PAGES == ''
         env:
           DATABRICKS_HOST: ${{ secrets.DATABRICKS_HOST }}
           DATABRICKS_HTTP_PATH: ${{ secrets.DATABRICKS_HTTP_PATH }}
@@ -252,14 +271,28 @@ jobs:
       # can download a public repo's artifacts, and the data terms rule out
       # republishing it. So the files are encrypted first (GnuPG, AES-256) under a
       # passphrase only this repo's runs have. ADR 0008. Runs on failure too, so a
-      # later run can load what this one couldn't (the recovery step above).
-      - name: Encrypt the raw files for a 7-day backup
+      # later run can load what this one couldn't (the copies step above).
+      #
+      # The copy's name says where its data is (ADR 0010). "loaded": in the warehouse,
+      # like everything saved before it. "raw": waiting for a run to load it, for up to
+      # 30 days. A sample's copy is neither.
+      - name: Encrypt the raw files
         id: seal
         if: always()
         continue-on-error: true
         env:
           RAW_BACKUP_PASSPHRASE: ${{ secrets.RAW_BACKUP_PASSPHRASE }}
+          CAUGHT_UP: ${{ steps.load.outputs.caught_up }}
+          SO_FAR: ${{ job.status }}
         run: |
+          state=raw days=30
+          if [ -n "$MAX_PAGES" ]; then
+            state=sample days=7
+          elif [ "$CAUGHT_UP" = true ] && [ "$SO_FAR" = success ]; then
+            state=loaded days=7
+          fi
+          echo "name=$state-$GITHUB_RUN_ID" >> "$GITHUB_OUTPUT"
+          echo "days=$days" >> "$GITHUB_OUTPUT"
           if [ -z "$RAW_BACKUP_PASSPHRASE" ]; then
             echo "::warning::RAW_BACKUP_PASSPHRASE isn't set, so this run's raw files aren't backed up."
             exit 0
@@ -274,25 +307,49 @@ jobs:
           cat run-log.jsonl >> "$GITHUB_STEP_SUMMARY" 2>/dev/null || echo "(no runs logged)" >> "$GITHUB_STEP_SUMMARY"
           echo '```' >> "$GITHUB_STEP_SUMMARY"
 
-      - name: Keep the encrypted backup for 7 days, even if the run failed
+      # GitHub Free includes 500 MB of artifact storage in all, and 30 days asleep, at
+      # one copy of 9 MB a day, take 270. If it's ever full, this step warns instead of
+      # turning a run that loaded its data red.
+      - name: Keep the encrypted copy, even if the run failed
         # Only the encrypted file is uploaded; nothing from data/raw goes up as is.
-        # GitHub Free includes 500 MB of artifact storage in all. If it's ever full,
-        # this step warns instead of turning a run that loaded its data red.
+        id: keep
         if: always() && steps.seal.outcome == 'success'
         continue-on-error: true
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: raw-${{ github.run_id }}
+          name: ${{ steps.seal.outputs.name }}
           path: backup/raw.tar.gpg
-          retention-days: 7
+          retention-days: ${{ steps.seal.outputs.days }}
           if-no-files-found: ignore
+
+      # While Databricks is asleep the copy is all there is of the day, so this run
+      # can only be green if the copy is there.
+      - name: Check that a run that loaded nothing saved its data
+        if: >-
+          steps.databricks.outputs.awake == 'false'
+          && (steps.keep.outcome != 'success' || hashFiles('backup/raw.tar.gpg') == '')
+        run: |
+          echo "::error::Databricks is asleep and today's raw files weren't saved either."
+          exit 1
+
+      - name: Open an issue when Databricks has fallen asleep
+        if: steps.databricks.outputs.awake == 'false' && github.event_name == 'schedule'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: bash .github/scripts/issues.sh asleep "$RUN_URL"
 
       - name: Open an issue if the scheduled run failed
         if: failure() && github.event_name == 'schedule'
         env:
           GH_TOKEN: ${{ github.token }}
           RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
-        run: |
-          gh issue create --repo "$GITHUB_REPOSITORY" \
-            --title "Daily ingest failed ($(date -u +%F))" \
-            --body "Failed run: $RUN_URL"
+        run: bash .github/scripts/issues.sh failed "$RUN_URL"
+
+      - name: Close the issues this run has settled
+        if: steps.load.outputs.caught_up == 'true' && github.ref == 'refs/heads/main'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+          COPIES: ${{ steps.load.outputs.copies }}
+        run: bash .github/scripts/issues.sh settled "$RUN_URL" "$COPIES"
