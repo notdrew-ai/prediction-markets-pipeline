@@ -31,6 +31,8 @@ models:
                 severity: warn # present on every market sampled so far; watch, don't block
       - name: is_neg_risk
         description: True when the market is one outcome of a multi-outcome event.
+      - name: sports_market_type
+        description: The kind of question, on markets about a game (the API's sportsMarketType).
       - name: outcomes
         description: Outcome labels, e.g. [Yes, No]. Positions line up with outcome_prices_raw.
       - name: outcome_prices_raw

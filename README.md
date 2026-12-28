@@ -95,7 +95,25 @@ _Measured on 2026-12-09 on the production models, after the price-history backfi
 | 7 days | Yes/No questions | 145,068 | 0.139 | 0.186 | 0.251 |
 | 7 days | other | 106,804 | 0.219 | 0.242 | 0.096 |
 
-**A week out, one bucket is far off.** First outcomes priced 40–50% won only 30.7% of the time (55,276 forecasts). Every other bucket, at either horizon, is within 6.0 points. These are mostly soccer "will this team win?" markets (slug prefixes such as `ucl`, `uel`, `epl`, `lal`, `mls`). Priced around 47%, they won 18–35% of the time, while two-outcome games in the same bucket (NFL, NHL, college football) won 43–44%. Their prices had moved before the forecast, so they aren't untouched starting values. Why they sit so high a week out is still an open question. [`week_ahead_40_50`]
+**A week out, one bucket is far off.** First outcomes priced 40–50% won only 30.7% of the time. Every other bucket, at either horizon, is within 6.0 points. Most of this bucket is soccer, and what counts there is the question a market asks. Match winners came within 4.7 points, about as close as other sports. Exact scores, spreads, totals, draws, first-half totals and team totals missed by 15 to 37. (Until 2026-12-28 this page blamed soccer's "will this team win?" markets, because it split the bucket by league only.) [[`week_ahead_by_kind`](measurements/runs/52347909481.md), [`calibration_buckets`](measurements/runs/52347956976.md), both run on 2026-12-28]
+
+| Priced 40–50% a week out | Forecasts | Matches | Average price | Won | Missed by (points) |
+|---|---:|---:|---:|---:|---:|
+| Soccer: match winner | 9,306 | 7,004 | 45.7% | 41.0% | 4.7 |
+| Soccer: exact score | 8,870 | 2,728 | 47.0% | 9.7% | 37.3 |
+| Soccer: totals (over/under) | 8,466 | 5,484 | 46.9% | 29.4% | 17.5 |
+| Soccer: spreads | 7,093 | 3,965 | 47.3% | 23.4% | 23.9 |
+| Soccer: halftime result | 3,603 | 2,584 | 47.4% | 43.8% | 3.6 |
+| Soccer: first-half totals | 2,453 | 1,811 | 47.5% | 31.6% | 16.0 |
+| Soccer: team totals | 2,374 | 1,397 | 48.2% | 32.9% | 15.2 |
+| Soccer: both teams to score | 1,857 | 1,857 | 46.5% | 52.1% | −5.7 |
+| Soccer: draw | 1,557 | 1,557 | 45.9% | 29.6% | 16.3 |
+| Soccer: smaller kinds | 1,976 | 1,208 | 47.3% | 27.3% | 20.0 |
+| Other sports | 5,228 | 2,585 | 46.6% | 42.8% | 3.8 |
+| Not about a game | 4,379 | | 46.1% | 32.2% | 13.9 |
+| **The whole bucket** | **57,162** | | **46.8%** | **30.7%** | **16.0** |
+
+**Are those just empty order books?** Maybe. This price is the middle of the best bid and the best ask, with an empty side counted as 0 or $1 ([ADR 0009](docs/decisions/0009-price-history-data-api-v2.md#what-this-price-is-2026-12-28)). So with nobody bidding and a best ask of 97 cents, a market is "priced" at 48.5%. My daily snapshots can only hint at an answer. They start once a market has traded $1,000, so only 2,300 week-ahead forecasts have a spread, and a book without a bid has none. Among those, the miss grows with the spread: 1.5 points or less up to 10 cents, 2.9 from 10 to 50 cents, and 8.7 over 50 cents (180 forecasts). [[`week_ahead_spreads`](measurements/runs/52347933437.md)] My next project, [prediction-markets-realtime](https://github.com/notdrew-ai/prediction-markets-realtime), records live order books to settle it.
 
 **Read these with the limits in mind.** A market closes when its result is known, which can be long before its scheduled end, and that flatters the 24-hour horizon. Each market is scored on its first listed outcome only. Markets that traded less than $1,000 aren't included.
 

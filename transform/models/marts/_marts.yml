@@ -27,6 +27,12 @@ models:
         description: >
           True when the event has exactly one winner among its markets (for example
           home / draw / away), so their Yes prices should add up to about 1.
+      - name: sports_market_type
+        description: >
+          What a sports market asks, as the API names it: moneyline (who wins), totals
+          (over/under), spreads, first_half_totals, soccer_team_totals, ... The slug's
+          first word is the league, this is the kind of question. Null for markets that
+          aren't on a game.
       - name: outcomes
         description: >
           The outcome labels, in order. Forecasts score the first one (ADR 0007).

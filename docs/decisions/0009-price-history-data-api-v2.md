@@ -59,3 +59,11 @@ What it means:
 
 - The Data API's point at a mark holds the price at that mark. 96% of stored points agree with the point at their mark, against 36% for the point 12 hours later; that 36% is roughly how often a price doesn't move in 12 hours. So new forecasts don't shift by 12 hours, and the switch is accepted.
 - Where a stored point differs from its bucket, it's usually by half a cent. This check doesn't show why; a price can move in the seconds between the mark and the CLOB's sample.
+
+## What this price is (2026-12-28)
+
+The API's docs don't say what the points are a price of. [A check against live order books](../../measurements/runs/52346828825.md) shows it: a price is the middle of the best bid and the best ask, with an empty side counted as 0 or $1. It took open soccer markets with someone on at least one side of the book, 339 of them. The history's newest price was exactly that middle for 334, half a cent off for 3, and further off for 2, both with a bid and an ask within 10 cents. For 113 of the 339, nobody was bidding. With nobody on either side (10 books), the history keeps its last price.
+
+- So a price isn't always one that anybody offered. A book with no bid and a best ask of 97 cents is in the history at 48.5 cents, and ADR 0007 scores that as a forecast of 48.5%.
+- The CLOB's older history held the same kind of price: 96.1% of its points equal the Data API's (see Results).
+- When nobody bids, the markets API [leaves `bestBid` out](../../measurements/runs/52346438123.md). `bid_ask_spread` is empty on those days, so `week_ahead_spreads` doesn't see the emptiest books.
