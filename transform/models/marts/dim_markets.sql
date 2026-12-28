@@ -52,6 +52,8 @@ select
     coalesce(latest_day.event_id, resolutions.event_id) as event_id,
     coalesce(latest_day.event_slug, resolutions.event_slug) as event_slug,
     coalesce(latest_day.is_neg_risk, resolutions.is_neg_risk) as is_neg_risk,
+    coalesce(latest_day.sports_market_type, resolutions.sports_market_type)
+        as sports_market_type,
     coalesce(latest_day.outcomes, resolutions.outcomes) as outcomes,
     -- Yes/No questions vs everything else (team vs team, over/under, ...): the
     -- first outcome means "Yes" in one and an arbitrary side in the other.

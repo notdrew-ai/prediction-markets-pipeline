@@ -24,6 +24,7 @@ select
     event_id,
     event_slug,
     is_neg_risk,
+    sports_market_type,
     outcomes,
     transform(outcome_prices_raw, price -> try_cast(price as double)) as outcome_prices,
     -- The price of the first listed outcome ("Yes", or the first team named), read

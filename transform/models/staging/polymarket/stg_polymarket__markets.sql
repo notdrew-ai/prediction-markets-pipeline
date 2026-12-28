@@ -29,6 +29,8 @@ parsed as (
         get_json_object(payload, '$.events[0].id') as event_id,
         get_json_object(payload, '$.events[0].slug') as event_slug,
         try_cast(get_json_object(payload, '$.negRisk') as boolean) as is_neg_risk,
+        -- What a sports market asks: moneyline, totals, spreads, ... Null elsewhere.
+        get_json_object(payload, '$.sportsMarketType') as sports_market_type,
         get_json_object(payload, '$.umaResolutionStatus') as uma_resolution_status,
         -- outcomes / outcomePrices / clobTokenIds arrive as JSON text inside the JSON
         from_json(get_json_object(payload, '$.outcomes'), 'array<string>') as outcomes,
