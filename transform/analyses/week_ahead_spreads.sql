@@ -1,9 +1,10 @@
--- Are week-ahead prices less reliable when the order book is thin? The CLOB
--- history has prices only, but our own daily snapshots also have the bid-ask
--- spread. For week-ahead forecasts with a snapshot within 12 hours of the price
--- point, this splits them by that spread and shows how far the share that won
--- is from the average price. If wide spreads are where week-ahead prices miss
--- (see week_ahead_40_50), the prices there are mostly empty books, not forecasts.
+-- Are week-ahead prices less reliable when the order book is thin? The price history
+-- has prices only, but our own daily snapshots also have the bid-ask spread. For
+-- week-ahead forecasts with a snapshot within 12 hours of the price point, this
+-- splits them by that spread and shows how far the share that won is from the
+-- average price. If wide spreads are where week-ahead prices miss (see
+-- week_ahead_by_kind), the prices there are mostly empty books, not forecasts. The
+-- emptiest ones aren't in here: when nobody bids there's no spread (ADR 0009).
 -- Run it with the Explore workflow (analysis: week_ahead_spreads).
 
 with
